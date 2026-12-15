@@ -1,0 +1,10 @@
+@'
+venv/
+__pycache__/
+*.pyc
+checkpoints/*
+!checkpoints/.gitkeep
+logs/*
+!logs/.gitkeep
+.vscode/
+'@ | Set-Content -Encoding utf8 .gitignore
