@@ -134,3 +134,40 @@ def worker_observation(grid, resources, agents, agent, message):
             [resources.village_stock[agent.village] / config.RESOURCE_STOCK],
             dtype=np.float32),
     }
+
+
+def apply_worker_action(grid, resources, agents, agent, action):
+    """Execute one worker action; return what happened this step.
+
+    Invalid actions (wrong role, unknown action id) do nothing. Moving into
+    a wall, the map edge or another agent leaves the worker where it is.
+    Events: harvested (0/1), wall_placed, wall_connected, moved.
+    """
+    from villages.env import walls
+
+    events = {"harvested": 0, "wall_placed": False,
+              "wall_connected": False, "moved": False}
+    if agent.role != "worker" or not agent.active:
+        return events
+    if not isinstance(action, (int, np.integer)) or isinstance(action, bool):
+        return events
+    occupied = [a.position for a in active_agents(agents)
+                if a is not agent and a.position is not None]
+    if action in MOVE_ACTIONS:
+        dx, dy = DIRECTIONS[action - MOVE_ACTIONS[0]]
+        nx, ny = agent.x + dx, agent.y + dy
+        if not walls.is_blocked(grid, nx, ny) and (nx, ny) not in occupied:
+            agent.x, agent.y = nx, ny
+            events["moved"] = True
+    elif action == HARVEST:
+        if resources.harvest(agent.village, agent.x, agent.y):
+            events["harvested"] = 1
+    elif action in BUILD_ACTIONS:
+        dx, dy = DIRECTIONS[action - BUILD_ACTIONS[0]]
+        nx, ny = agent.x + dx, agent.y + dy
+        if walls.place_wall(grid, resources, agent.village, nx, ny,
+                            occupied=occupied):
+            events["wall_placed"] = True
+            events["wall_connected"] = walls.is_connected(
+                grid, agent.village, nx, ny)
+    return events
