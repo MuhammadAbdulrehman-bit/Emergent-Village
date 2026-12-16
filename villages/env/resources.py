@@ -111,18 +111,20 @@ class Resources:
         for spot in self.spots:
             spot.stock = min(config.RESOURCE_STOCK, spot.stock + 1)
 
-    def spawn_positions(self, grid, village, count, rng, occupied=()):
+    def spawn_positions(self, grid, village, count, rng, occupied=(),
+                        radius=None):
         """count distinct free tiles within SPAWN_RADIUS of village's spot.
 
         Free means empty on the grid (no wall, no resource spot) and not in
         occupied, so agents never share a tile.
         """
+        radius = config.SPAWN_RADIUS if radius is None else radius
         sx, sy = self.position_of(village)
         taken = set(occupied)
         candidates = [
             (x, y)
-            for y in range(sy - config.SPAWN_RADIUS, sy + config.SPAWN_RADIUS + 1)
-            for x in range(sx - config.SPAWN_RADIUS, sx + config.SPAWN_RADIUS + 1)
+            for y in range(sy - radius, sy + radius + 1)
+            for x in range(sx - radius, sx + radius + 1)
             if grid.is_empty(x, y) and (x, y) not in taken
         ]
         if len(candidates) < count:

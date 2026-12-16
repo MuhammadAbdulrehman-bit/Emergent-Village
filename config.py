@@ -50,3 +50,6 @@ WOLVES_ENABLED = False
 N_WOLVES = 2
 WOLF_PENALTY = -1.0
 WOLF_SPAWN_MIN_DISTANCE = 8
+
+# Curriculum stage "start": workers spawn this close to their resource
+START_SPAWN_RADIUS = 2

@@ -17,7 +17,8 @@ def village_reward(harvested=0, connected_walls=0, newly_enclosed=0,
             + config.WOLF_PENALTY * wolf_catches)
 
 
-def compute_rewards(events_by_village, enclosed_before, enclosed_after):
+def compute_rewards(events_by_village, enclosed_before, enclosed_after,
+                    harvest_only=False):
     """Per-agent rewards for one step.
 
     events_by_village: {village: events dict from apply_worker_action}
@@ -28,12 +29,16 @@ def compute_rewards(events_by_village, enclosed_before, enclosed_after):
     for village in range(config.N_VILLAGES):
         events = events_by_village.get(village, {})
         newly = len(enclosed_after[village] - enclosed_before[village])
-        reward = village_reward(
-            harvested=events.get("harvested", 0),
-            connected_walls=1 if events.get("wall_connected") else 0,
-            newly_enclosed=newly,
-            wolf_catches=events.get("wolf_catches", 0),
-        )
+        if harvest_only:
+            # Curriculum stage "start": only the harvest term matters.
+            reward = village_reward(harvested=events.get("harvested", 0))
+        else:
+            reward = village_reward(
+                harvested=events.get("harvested", 0),
+                connected_walls=1 if events.get("wall_connected") else 0,
+                newly_enclosed=newly,
+                wolf_catches=events.get("wolf_catches", 0),
+            )
         for role in config.ROLES[:config.ACTIVE_AGENTS_PER_VILLAGE]:
             rewards[agent_id(village, role)] = reward
     return rewards

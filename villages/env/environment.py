@@ -23,7 +23,10 @@ from villages.env import wolves as wolf_mod
 
 
 class VillagesEnv:
-    def __init__(self, training=False, wolves_enabled=None):
+    def __init__(self, training=False, wolves_enabled=None,
+                 spawn_radius=None, harvest_only=False):
+        self.spawn_radius = spawn_radius
+        self.harvest_only = harvest_only
         self.training = training
         self.wolves_enabled = (config.WOLVES_ENABLED
                                if wolves_enabled is None else wolves_enabled)
@@ -47,7 +50,7 @@ class VillagesEnv:
         for village in range(config.N_VILLAGES):
             spawns = self.resources.spawn_positions(
                 self.grid, village, config.ACTIVE_AGENTS_PER_VILLAGE,
-                rng, occupied=occupied)
+                rng, occupied=occupied, radius=self.spawn_radius)
             occupied.extend(spawns)
             active = [a for a in self.agents
                       if a.village == village and a.active]
@@ -91,8 +94,9 @@ class VillagesEnv:
                               for v in range(config.N_VILLAGES)}
         else:
             enclosed_after = self._enclosed
-        rewards = reward_mod.compute_rewards(events, self._enclosed,
-                                             enclosed_after)
+        rewards = reward_mod.compute_rewards(
+            events, self._enclosed, enclosed_after,
+            harvest_only=self.harvest_only)
         self._enclosed = enclosed_after
         self.done = self.step_count >= config.MAX_STEPS
         return self._observations(), rewards, self.done, self._info()
