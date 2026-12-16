@@ -35,6 +35,12 @@ def main():
                              "randomised layout every episode")
     parser.add_argument("--entropy-coef", type=float, default=0.01,
                         help="PPO entropy bonus coefficient")
+    parser.add_argument("--spawn-min", type=int, default=None,
+                        help="worker spawns at least this many tiles "
+                             "(Chebyshev) from its own resource")
+    parser.add_argument("--spawn-max", type=int, default=None,
+                        help="worker spawns at most this many tiles "
+                             "(Chebyshev) from its own resource")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--out", default="checkpoints")
     parser.add_argument("--resume", default=None)
@@ -46,7 +52,8 @@ def main():
           + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else ""))
     trainer = Trainer(device=device, n_envs=args.envs,
                       rollout_steps=args.rollout, lr=args.lr, seed=args.seed,
-                      entropy_coef=args.entropy_coef, stage=args.stage)
+                      entropy_coef=args.entropy_coef, stage=args.stage,
+                      spawn_min=args.spawn_min, spawn_max=args.spawn_max)
     if args.resume:
         step = load_checkpoint(args.resume, trainer.observer, trainer.worker,
                                trainer.observer_opt, trainer.worker_opt,

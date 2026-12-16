@@ -112,20 +112,28 @@ class Resources:
             spot.stock = min(config.RESOURCE_STOCK, spot.stock + 1)
 
     def spawn_positions(self, grid, village, count, rng, occupied=(),
-                        radius=None):
-        """count distinct free tiles within SPAWN_RADIUS of village's spot.
+                        radius=None, min_radius=0, max_radius=None):
+        """count distinct free tiles whose Chebyshev distance from the
+        village's spot is between min_radius and max_radius inclusive
+        (defaults: within SPAWN_RADIUS, as before).
 
-        Free means empty on the grid (no wall, no resource spot) and not in
-        occupied, so agents never share a tile.
+        Free means empty on the grid (no wall, no resource spot), inside
+        the map, and not in occupied, so agents never share a tile.
         """
-        radius = config.SPAWN_RADIUS if radius is None else radius
+        if max_radius is None:
+            max_radius = config.SPAWN_RADIUS if radius is None else radius
+        if not 0 <= min_radius <= max_radius:
+            raise ValueError(
+                f"need 0 <= spawn-min <= spawn-max, got "
+                f"{min_radius}..{max_radius}")
         sx, sy = self.position_of(village)
         taken = set(occupied)
         candidates = [
             (x, y)
-            for y in range(sy - radius, sy + radius + 1)
-            for x in range(sx - radius, sx + radius + 1)
-            if grid.is_empty(x, y) and (x, y) not in taken
+            for y in range(sy - max_radius, sy + max_radius + 1)
+            for x in range(sx - max_radius, sx + max_radius + 1)
+            if min_radius <= max(abs(x - sx), abs(y - sy)) <= max_radius
+            and grid.is_empty(x, y) and (x, y) not in taken
         ]
         if len(candidates) < count:
             raise ValueError(
