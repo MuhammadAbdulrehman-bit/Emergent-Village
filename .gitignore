@@ -1,4 +1,3 @@
-@'
 venv/
 __pycache__/
 *.pyc
@@ -6,5 +5,5 @@ checkpoints/*
 !checkpoints/.gitkeep
 logs/*
 !logs/.gitkeep
+runs/
 .vscode/
-'@ | Set-Content -Encoding utf8 .gitignore
