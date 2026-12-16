@@ -8,11 +8,13 @@ import config
 from villages.env.agents import agent_id
 
 
-def village_reward(harvested=0, connected_walls=0, newly_enclosed=0):
+def village_reward(harvested=0, connected_walls=0, newly_enclosed=0,
+                   wolf_catches=0):
     return (config.R_STEP
             + config.R_HARVEST * harvested
             + config.R_WALL_CONNECTED * connected_walls
-            + config.R_TERRITORY_TILE * newly_enclosed)
+            + config.R_TERRITORY_TILE * newly_enclosed
+            + config.WOLF_PENALTY * wolf_catches)
 
 
 def compute_rewards(events_by_village, enclosed_before, enclosed_after):
@@ -30,6 +32,7 @@ def compute_rewards(events_by_village, enclosed_before, enclosed_after):
             harvested=events.get("harvested", 0),
             connected_walls=1 if events.get("wall_connected") else 0,
             newly_enclosed=newly,
+            wolf_catches=events.get("wolf_catches", 0),
         )
         for role in config.ROLES[:config.ACTIVE_AGENTS_PER_VILLAGE]:
             rewards[agent_id(village, role)] = reward

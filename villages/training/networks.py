@@ -20,7 +20,7 @@ class ObserverPolicy(nn.Module):
     def __init__(self):
         super().__init__()
         self.cnn = nn.Sequential(
-            nn.Conv2d(4, 16, 3, stride=2, padding=1), nn.ReLU(),
+            nn.Conv2d(5, 16, 3, stride=2, padding=1), nn.ReLU(),
             nn.Conv2d(16, 32, 3, stride=2, padding=1), nn.ReLU(),
             nn.Conv2d(32, 32, 3, stride=2, padding=1), nn.ReLU(),
             nn.Flatten(),
@@ -47,7 +47,7 @@ class WorkerPolicy(nn.Module):
         super().__init__()
         patch = 2 * config.WORKER_VIEW_RADIUS + 1
         self.cnn = nn.Sequential(
-            nn.Conv2d(5, 16, 3), nn.ReLU(),
+            nn.Conv2d(6, 16, 3), nn.ReLU(),
             nn.Flatten(),
         )
         flat = 16 * (patch - 2) * (patch - 2)

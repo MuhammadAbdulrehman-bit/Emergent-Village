@@ -12,6 +12,7 @@ GRID_LINE = (44, 48, 58)
 RESOURCE_COLOURS = {"wood": (46, 160, 67), "stone": (140, 148, 158)}
 VILLAGE_COLOURS = [(230, 126, 34), (52, 120, 246)]   # village 0 orange, 1 blue
 OBSERVER_RING = (240, 240, 240)
+WOLF_COLOUR = (200, 30, 30)
 
 
 class PygameView:
@@ -42,6 +43,11 @@ class PygameView:
             for (x, y) in env.grid.walls_of(village):
                 pygame.draw.rect(self.screen, VILLAGE_COLOURS[village],
                                  (x * cell, y * cell, cell, cell))
+        # Wolves: dark red squares (only when wolves are enabled).
+        for wolf in getattr(env, "wolves", []):
+            pygame.draw.rect(self.screen, WOLF_COLOUR,
+                             (wolf.x * cell + cell // 4, wolf.y * cell + cell // 4,
+                              cell // 2, cell // 2))
         # Agents: worker filled circle, observer ringed circle.
         for agent in env.agents:
             if not agent.active or agent.position is None:

@@ -71,13 +71,13 @@ def get_agent(agents, village, role):
     raise KeyError(agent_id(village, role))
 
 
-def observer_observation(grid, resources, agents, village, last_message, step):
+def observer_observation(grid, resources, agents, village, last_message, step, wolves=()):
     """Full map as channels, plus the observer's last message and step.
 
     Channels: own walls, other village's walls, resource stock (normalised
     by RESOURCE_STOCK at each spot tile), worker positions.
     """
-    channels = np.zeros((4, grid.height, grid.width), dtype=np.float32)
+    channels = np.zeros((5, grid.height, grid.width), dtype=np.float32)
     for v in range(config.N_VILLAGES):
         channel = 0 if v == village else 1
         for (x, y) in grid.walls_of(v):
@@ -87,6 +87,8 @@ def observer_observation(grid, resources, agents, village, last_message, step):
     for a in active_agents(agents):
         if a.role == "worker" and a.position is not None:
             channels[3, a.y, a.x] = 1.0
+    for wolf in wolves:
+        channels[4, wolf.y, wolf.x] = 1.0
     return {
         "map": channels,
         "last_message": np.asarray(last_message, dtype=np.int64),
@@ -94,7 +96,7 @@ def observer_observation(grid, resources, agents, village, last_message, step):
     }
 
 
-def worker_observation(grid, resources, agents, agent, message):
+def worker_observation(grid, resources, agents, agent, message, wolves=()):
     """Local patch, own normalised coordinates, latest message, stock.
 
     Patch channels: own walls, other village's walls, resource stock
@@ -103,7 +105,7 @@ def worker_observation(grid, resources, agents, agent, message):
     """
     radius = config.WORKER_VIEW_RADIUS
     size = 2 * radius + 1
-    patch = np.zeros((5, size, size), dtype=np.float32)
+    patch = np.zeros((6, size, size), dtype=np.float32)
     for dy in range(-radius, radius + 1):
         for dx in range(-radius, radius + 1):
             x, y = agent.x + dx, agent.y + dy
@@ -119,6 +121,10 @@ def worker_observation(grid, resources, agents, agent, message):
             spot = resources.spot_at(x, y)
             if spot is not None:
                 patch[2, py, px] = spot.stock / config.RESOURCE_STOCK
+    for wolf in wolves:
+        dx, dy = wolf.x - agent.x, wolf.y - agent.y
+        if abs(dx) <= radius and abs(dy) <= radius:
+            patch[5, dy + radius, dx + radius] = 1.0
     for other in active_agents(agents):
         if other is agent or other.position is None:
             continue

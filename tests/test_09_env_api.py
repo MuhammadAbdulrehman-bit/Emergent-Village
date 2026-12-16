@@ -16,10 +16,10 @@ ACTIVE_IDS = {"v0_observer", "v0_worker", "v1_observer", "v1_worker"}
 env = VillagesEnv()
 obs = env.reset(seed=0)
 check(set(obs) == ACTIVE_IDS, "reset must give observations for active agents only")
-check(obs["v0_observer"]["map"].shape == (4, c.GRID_H, c.GRID_W),
+check(obs["v0_observer"]["map"].shape == (5, c.GRID_H, c.GRID_W),
       "observer observation must contain the full map")
 patch = 2 * c.WORKER_VIEW_RADIUS + 1
-check(obs["v0_worker"]["patch"].shape == (5, patch, patch),
+check(obs["v0_worker"]["patch"].shape == (6, patch, patch),
       "worker observation must be the local patch")
 check("pygame" not in sys.modules, "environment must run with no pygame imported")
 
