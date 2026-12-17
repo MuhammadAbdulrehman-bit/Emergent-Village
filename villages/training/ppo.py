@@ -48,7 +48,21 @@ class _Buffer:
 
 class Trainer:
     def __init__(self, device="cpu", n_envs=16, rollout_steps=128,
-                 lr=3e-4, seed=config.SEED, training_layout=True):
+                 lr=3e-4, seed=config.SEED, training_layout=True,
+                 entropy_coef=ENTROPY_COEF, stage=None):
+        self.entropy_coef = entropy_coef
+        # Curriculum stages: start = spawn near resource, harvest reward
+        # only; harvest = fixed layout; full = randomised layout.
+        if stage == "start":
+            env_kwargs = {"training": False,
+                          "spawn_radius": config.START_SPAWN_RADIUS,
+                          "harvest_only": True}
+        elif stage == "harvest":
+            env_kwargs = {"training": False}
+        elif stage == "full":
+            env_kwargs = {"training": True}
+        else:
+            env_kwargs = {"training": training_layout}
         self.device = torch.device(device)
         self.n_envs = n_envs
         self.rollout_steps = rollout_steps
@@ -58,8 +72,7 @@ class Trainer:
         self.worker = WorkerPolicy().to(self.device)
         self.observer_opt = torch.optim.Adam(self.observer.parameters(), lr=lr)
         self.worker_opt = torch.optim.Adam(self.worker.parameters(), lr=lr)
-        self.envs = [VillagesEnv(training=training_layout)
-                     for _ in range(n_envs)]
+        self.envs = [VillagesEnv(**env_kwargs) for _ in range(n_envs)]
         self._episode_seed = seed
         self.obs = [env.reset(seed=self._next_seed()) for env in self.envs]
         self.global_step = 0
@@ -199,7 +212,7 @@ class Trainer:
                                          clipped * adv[idx]).mean()
                 value_loss = ((values - ret[idx]) ** 2).mean()
                 loss = (policy_loss + VALUE_COEF * value_loss
-                        - ENTROPY_COEF * entropy)
+                        - self.entropy_coef * entropy)
                 optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(policy.parameters(), MAX_GRAD_NORM)

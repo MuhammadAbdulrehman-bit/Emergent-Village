@@ -28,9 +28,13 @@ def main():
     parser.add_argument("--rollout", type=int, default=128)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=config.SEED)
-    parser.add_argument("--stage", choices=("harvest", "full"), default="full",
-                        help="harvest = fixed resource layout; "
-                             "full = randomised layout every episode")
+    parser.add_argument("--stage", choices=("start", "harvest", "full"),
+                        default="full",
+                        help="start = spawn near resource, harvest reward "
+                             "only; harvest = fixed layout; full = "
+                             "randomised layout every episode")
+    parser.add_argument("--entropy-coef", type=float, default=0.01,
+                        help="PPO entropy bonus coefficient")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--out", default="checkpoints")
     parser.add_argument("--resume", default=None)
@@ -42,7 +46,7 @@ def main():
           + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else ""))
     trainer = Trainer(device=device, n_envs=args.envs,
                       rollout_steps=args.rollout, lr=args.lr, seed=args.seed,
-                      training_layout=(args.stage == "full"))
+                      entropy_coef=args.entropy_coef, stage=args.stage)
     if args.resume:
         step = load_checkpoint(args.resume, trainer.observer, trainer.worker,
                                trainer.observer_opt, trainer.worker_opt,
@@ -62,7 +66,8 @@ def main():
     if new_log:
         writer.writerow(["step", "episodes", "mean_reward", "mean_stock",
                          "mean_walls", "mean_enclosed", "observer_loss",
-                         "worker_loss", "steps_per_sec"])
+                         "worker_loss", "observer_entropy", "worker_entropy",
+                         "steps_per_sec"])
 
     target = trainer.global_step + args.steps
     mid_saved = False
@@ -81,12 +86,16 @@ def main():
                   f"reward {mean['reward']:7.2f}  stock {mean['stock']:5.1f}  "
                   f"walls {mean['walls']:5.1f}  enclosed {mean['enclosed']:5.1f}  "
                   f"loss o/w {result['observer']['loss']:.3f}/"
-                  f"{result['worker']['loss']:.3f}  {sps:.0f} steps/s",
+                  f"{result['worker']['loss']:.3f}  "
+                  f"entropy o/w {result['observer']['entropy']:.3f}/"
+                  f"{result['worker']['entropy']:.3f}  {sps:.0f} steps/s",
                   flush=True)
             writer.writerow([trainer.global_step, len(stats), mean["reward"],
                              mean["stock"], mean["walls"], mean["enclosed"],
                              result["observer"]["loss"],
-                             result["worker"]["loss"], round(sps)])
+                             result["worker"]["loss"],
+                             result["observer"]["entropy"],
+                             result["worker"]["entropy"], round(sps)])
             log_file.flush()
         if not mid_saved and trainer.global_step >= start_step + args.steps // 2:
             save_checkpoint(files["mid"], trainer.observer, trainer.worker,
