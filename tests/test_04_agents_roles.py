@@ -46,7 +46,7 @@ worker1.x, worker1.y = 22, 22
 
 # Observer sees the whole map.
 obs = ag.observer_observation(grid, res, agents, 0, [1, 2], step=0)
-check(obs["map"].shape == (4, c.GRID_H, c.GRID_W), "observer must see the full map")
+check(obs["map"].shape == (5, c.GRID_H, c.GRID_W), "observer must see the full map")
 check(obs["map"][0, 3, 3] == 1.0, "own wall missing from observer map")
 check(obs["map"][1, 20, 20] == 1.0, "other village's wall missing from observer map")
 check(obs["map"][2, 12, 9] == 1.0, "full resource stock missing from observer map")
@@ -58,7 +58,7 @@ check(obs["step"].shape == (1,), "observer must see the step counter")
 # Worker sees only a 5x5 patch -- never the full map, never a zone id.
 wobs = ag.worker_observation(grid, res, agents, worker0, [4, 5])
 size = 2 * c.WORKER_VIEW_RADIUS + 1
-check(wobs["patch"].shape == (5, size, size), "worker patch must be 5x5")
+check(wobs["patch"].shape == (6, size, size), "worker patch must be 5x5")
 check("map" not in wobs and "zone" not in wobs, "worker must not get map or zone")
 centre = c.WORKER_VIEW_RADIUS
 check(wobs["patch"][2, centre - 1, centre] == 1.0,

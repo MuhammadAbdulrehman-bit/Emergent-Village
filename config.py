@@ -45,3 +45,11 @@ R_STEP = -0.01
 # Later phases, off for the base
 TRADE_ENABLED = False
 WOLVES_ENABLED = False
+
+# Wolves (later phase, off by default)
+N_WOLVES = 2
+WOLF_PENALTY = -1.0
+WOLF_SPAWN_MIN_DISTANCE = 8
+
+# Curriculum stage "start": workers spawn this close to their resource
+START_SPAWN_RADIUS = 2
