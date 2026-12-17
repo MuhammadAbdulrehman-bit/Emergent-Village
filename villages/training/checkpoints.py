@@ -5,7 +5,8 @@ import os
 import torch
 
 
-def save_checkpoint(path, observer, worker, observer_opt, worker_opt, step):
+def save_checkpoint(path, observer, worker, observer_opt, worker_opt, step,
+                    meta=None):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     torch.save({
         "step": step,
@@ -13,6 +14,7 @@ def save_checkpoint(path, observer, worker, observer_opt, worker_opt, step):
         "worker": worker.state_dict(),
         "observer_opt": observer_opt.state_dict(),
         "worker_opt": worker_opt.state_dict(),
+        "meta": dict(meta or {}),
     }, path)
     return path
 
@@ -33,3 +35,10 @@ def checkpoint_files(directory):
     """The standard start/mid/final checkpoint paths for a run."""
     return {name: os.path.join(directory, f"{name}.pt")
             for name in ("start", "mid", "final")}
+
+
+def load_checkpoint_meta(path, device="cpu"):
+    """Training-time settings stored in the checkpoint (msg_len, vocab_size,
+    spawn_min, spawn_max). Empty dict for checkpoints saved before meta."""
+    data = torch.load(path, map_location=device, weights_only=True)
+    return dict(data.get("meta") or {})

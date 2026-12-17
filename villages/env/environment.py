@@ -25,7 +25,8 @@ from villages.env import wolves as wolf_mod
 class VillagesEnv:
     def __init__(self, training=False, wolves_enabled=None,
                  spawn_radius=None, harvest_only=False,
-                 spawn_min=None, spawn_max=None):
+                 spawn_min=None, spawn_max=None,
+                 msg_len=None, vocab_size=None):
         self.spawn_radius = spawn_radius
         self.spawn_min = spawn_min
         self.spawn_max = spawn_max
@@ -38,7 +39,8 @@ class VillagesEnv:
         self.grid = Grid()
         self.resources = Resources()
         self.agents = ag.make_agents()
-        self.channels = [MessageChannel() for _ in range(config.N_VILLAGES)]
+        self.channels = [MessageChannel(msg_len, vocab_size)
+                         for _ in range(config.N_VILLAGES)]
         self.step_count = 0
         self.done = False
         self._enclosed = {v: set() for v in range(config.N_VILLAGES)}

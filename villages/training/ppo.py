@@ -50,8 +50,17 @@ class Trainer:
     def __init__(self, device="cpu", n_envs=16, rollout_steps=128,
                  lr=3e-4, seed=config.SEED, training_layout=True,
                  entropy_coef=ENTROPY_COEF, stage=None,
-                 spawn_min=None, spawn_max=None):
+                 spawn_min=None, spawn_max=None, entropy_coef_obs=None,
+                 msg_len=None, vocab_size=None, oracle_observer=False):
         self.entropy_coef = entropy_coef
+        self.entropy_coef_obs = (entropy_coef if entropy_coef_obs is None
+                                 else entropy_coef_obs)
+        self.msg_len = config.MSG_LEN if msg_len is None else msg_len
+        self.vocab_size = (config.VOCAB_SIZE if vocab_size is None
+                           else vocab_size)
+        self.oracle_observer = oracle_observer
+        self.spawn_min = spawn_min
+        self.spawn_max = spawn_max
         # Curriculum stages: start = spawn near resource, harvest reward
         # only; harvest = fixed layout; full = randomised layout.
         if stage == "start":
@@ -69,13 +78,15 @@ class Trainer:
                 raise ValueError("spawn_min and spawn_max go together")
             env_kwargs["spawn_min"] = spawn_min
             env_kwargs["spawn_max"] = spawn_max
+        env_kwargs["msg_len"] = self.msg_len
+        env_kwargs["vocab_size"] = self.vocab_size
         self.device = torch.device(device)
         self.n_envs = n_envs
         self.rollout_steps = rollout_steps
         self.seed = seed
         torch.manual_seed(seed)
-        self.observer = ObserverPolicy().to(self.device)
-        self.worker = WorkerPolicy().to(self.device)
+        self.observer = ObserverPolicy(self.msg_len, self.vocab_size).to(self.device)
+        self.worker = WorkerPolicy(self.msg_len, self.vocab_size).to(self.device)
         self.observer_opt = torch.optim.Adam(self.observer.parameters(), lr=lr)
         self.worker_opt = torch.optim.Adam(self.worker.parameters(), lr=lr)
         self.envs = [VillagesEnv(**env_kwargs) for _ in range(n_envs)]
@@ -116,7 +127,14 @@ class Trainer:
                 self.observer, [self.obs[i][f"v{v}_observer"] for i, v in flat])
             w_actions, w_logp, w_values = self._act(
                 self.worker, [self.obs[i][f"v{v}_worker"] for i, v in flat])
+            if self.oracle_observer:
+                from villages.training.oracle import oracle_message
+                for k, (i, v) in enumerate(flat):
+                    o_actions[k] = oracle_message(self.envs[i], v,
+                                                  self.msg_len)
             for k, (i, v) in enumerate(flat):
+                if self.oracle_observer:
+                    continue
                 if self.envs[i].channels[v].can_send(self.envs[i].step_count):
                     if pending[i][v] is not None:
                         o, a, lp, val = pending[i][v]
@@ -185,7 +203,7 @@ class Trainer:
         return advantages, advantages + values
 
     def _update_policy(self, policy, optimizer, buf, epochs=4,
-                       minibatch=1024):
+                       minibatch=1024, entropy_coef=None):
         if len(buf) == 0:
             return {"loss": 0.0, "policy_loss": 0.0, "value_loss": 0.0,
                     "entropy": 0.0}
@@ -218,7 +236,8 @@ class Trainer:
                                          clipped * adv[idx]).mean()
                 value_loss = ((values - ret[idx]) ** 2).mean()
                 loss = (policy_loss + VALUE_COEF * value_loss
-                        - self.entropy_coef * entropy)
+                        - (self.entropy_coef if entropy_coef is None else entropy_coef)
+                        * entropy)
                 optimizer.zero_grad()
                 loss.backward()
                 nn.utils.clip_grad_norm_(policy.parameters(), MAX_GRAD_NORM)
@@ -233,8 +252,10 @@ class Trainer:
     def train_iteration(self):
         obs_buf, work_buf = self.collect()
         observer_losses = self._update_policy(
-            self.observer, self.observer_opt, obs_buf)
+            self.observer, self.observer_opt, obs_buf,
+            entropy_coef=self.entropy_coef_obs)
         worker_losses = self._update_policy(
-            self.worker, self.worker_opt, work_buf)
+            self.worker, self.worker_opt, work_buf,
+            entropy_coef=self.entropy_coef)
         return {"observer": observer_losses, "worker": worker_losses,
                 "global_step": self.global_step}

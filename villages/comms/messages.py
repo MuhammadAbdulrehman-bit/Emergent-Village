@@ -13,27 +13,32 @@ import numpy as np
 import config
 
 
-def validate_message(message):
+def validate_message(message, msg_len=None, vocab_size=None):
+    msg_len = config.MSG_LEN if msg_len is None else msg_len
+    vocab_size = config.VOCAB_SIZE if vocab_size is None else vocab_size
     """Return message as an int64 array, or raise ValueError if invalid."""
     tokens = np.asarray(message)
-    if tokens.shape != (config.MSG_LEN,):
+    if tokens.shape != (msg_len,):
         raise ValueError(
-            f"message must have {config.MSG_LEN} tokens, got shape {tokens.shape}")
+            f"message must have {msg_len} tokens, got shape {tokens.shape}")
     if not np.issubdtype(tokens.dtype, np.integer):
         raise ValueError("message tokens must be integers")
-    if tokens.min() < 0 or tokens.max() >= config.VOCAB_SIZE:
-        raise ValueError(f"message tokens must be in 0..{config.VOCAB_SIZE - 1}")
+    if tokens.min() < 0 or tokens.max() >= vocab_size:
+        raise ValueError(f"message tokens must be in 0..{vocab_size - 1}")
     return tokens.astype(np.int64)
 
 
 class MessageChannel:
     """One village's observer-to-worker channel."""
 
-    def __init__(self):
+    def __init__(self, msg_len=None, vocab_size=None):
+        self.msg_len = config.MSG_LEN if msg_len is None else msg_len
+        self.vocab_size = (config.VOCAB_SIZE if vocab_size is None
+                           else vocab_size)
         self.reset()
 
     def reset(self):
-        self.last_message = np.zeros(config.MSG_LEN, dtype=np.int64)
+        self.last_message = np.zeros(self.msg_len, dtype=np.int64)
         self._last_sent_step = None
 
     def can_send(self, step):
@@ -43,7 +48,7 @@ class MessageChannel:
     def send(self, step, message):
         """Offer a message at this step. Returns True if it was accepted;
         if the interval has not elapsed the previous message stays active."""
-        tokens = validate_message(message)
+        tokens = validate_message(message, self.msg_len, self.vocab_size)
         if not self.can_send(step):
             return False
         self.last_message = tokens
