@@ -24,8 +24,11 @@ from villages.env import wolves as wolf_mod
 
 class VillagesEnv:
     def __init__(self, training=False, wolves_enabled=None,
-                 spawn_radius=None, harvest_only=False):
+                 spawn_radius=None, harvest_only=False,
+                 spawn_min=None, spawn_max=None):
         self.spawn_radius = spawn_radius
+        self.spawn_min = spawn_min
+        self.spawn_max = spawn_max
         self.harvest_only = harvest_only
         self.training = training
         self.wolves_enabled = (config.WOLVES_ENABLED
@@ -48,14 +51,24 @@ class VillagesEnv:
         self.agents = ag.make_agents()
         occupied = []
         for village in range(config.N_VILLAGES):
-            spawns = self.resources.spawn_positions(
-                self.grid, village, config.ACTIVE_AGENTS_PER_VILLAGE,
-                rng, occupied=occupied, radius=self.spawn_radius)
-            occupied.extend(spawns)
             active = [a for a in self.agents
                       if a.village == village and a.active]
-            for agent, (x, y) in zip(active, spawns):
-                agent.x, agent.y = x, y
+            for agent in active:
+                if (agent.role == "worker"
+                        and self.spawn_min is not None
+                        and self.spawn_max is not None):
+                    # Worker spawns spawn_min..spawn_max tiles (Chebyshev)
+                    # from its own resource, so it cannot simply see it.
+                    spawns = self.resources.spawn_positions(
+                        self.grid, village, 1, rng, occupied=occupied,
+                        min_radius=self.spawn_min,
+                        max_radius=self.spawn_max)
+                else:
+                    spawns = self.resources.spawn_positions(
+                        self.grid, village, 1, rng, occupied=occupied,
+                        radius=self.spawn_radius)
+                agent.x, agent.y = spawns[0]
+                occupied.append(spawns[0])
         workers = [a for a in self.agents if a.role == "worker"]
         self.wolves = (wolf_mod.spawn_wolves(self.grid, rng, workers)
                        if self.wolves_enabled else [])

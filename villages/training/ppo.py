@@ -49,7 +49,8 @@ class _Buffer:
 class Trainer:
     def __init__(self, device="cpu", n_envs=16, rollout_steps=128,
                  lr=3e-4, seed=config.SEED, training_layout=True,
-                 entropy_coef=ENTROPY_COEF, stage=None):
+                 entropy_coef=ENTROPY_COEF, stage=None,
+                 spawn_min=None, spawn_max=None):
         self.entropy_coef = entropy_coef
         # Curriculum stages: start = spawn near resource, harvest reward
         # only; harvest = fixed layout; full = randomised layout.
@@ -63,6 +64,11 @@ class Trainer:
             env_kwargs = {"training": True}
         else:
             env_kwargs = {"training": training_layout}
+        if spawn_min is not None or spawn_max is not None:
+            if spawn_min is None or spawn_max is None:
+                raise ValueError("spawn_min and spawn_max go together")
+            env_kwargs["spawn_min"] = spawn_min
+            env_kwargs["spawn_max"] = spawn_max
         self.device = torch.device(device)
         self.n_envs = n_envs
         self.rollout_steps = rollout_steps

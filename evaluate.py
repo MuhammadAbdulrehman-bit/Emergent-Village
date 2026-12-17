@@ -22,7 +22,8 @@ from villages.training.networks import ObserverPolicy, WorkerPolicy
 
 
 def run_episodes(observer, worker, episodes, seed, training_layout=True,
-                 scramble=False, render=False):
+                 scramble=False, render=False, spawn_min=None,
+                 spawn_max=None):
     rng = np.random.default_rng(seed)
     totals = {v: {"reward": 0.0, "stock": 0, "walls": 0, "enclosed": 0}
               for v in range(config.N_VILLAGES)}
@@ -32,7 +33,8 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
         from villages.render.pygame_view import PygameView
         view = PygameView()
     for ep in range(episodes):
-        env = VillagesEnv(training=training_layout)
+        env = VillagesEnv(training=training_layout,
+                          spawn_min=spawn_min, spawn_max=spawn_max)
         obs = env.reset(seed=seed + ep)
         for step in range(config.MAX_STEPS):
             actions = {}
@@ -86,6 +88,12 @@ def main():
     parser.add_argument("--ablation", action="store_true",
                         help="also run with scrambled messages")
     parser.add_argument("--render", action="store_true")
+    parser.add_argument("--spawn-min", type=int, default=None,
+                        help="worker spawns at least this many tiles "
+                             "(Chebyshev) from its own resource")
+    parser.add_argument("--spawn-max", type=int, default=None,
+                        help="worker spawns at most this many tiles "
+                             "(Chebyshev) from its own resource")
     args = parser.parse_args()
 
     observer, worker = ObserverPolicy(), WorkerPolicy()
@@ -96,7 +104,9 @@ def main():
           f"{args.episodes} greedy episodes, randomised layout")
 
     totals, log = run_episodes(observer, worker, args.episodes, args.seed,
-                               render=args.render)
+                               render=args.render,
+                               spawn_min=args.spawn_min,
+                               spawn_max=args.spawn_max)
     for v in range(config.N_VILLAGES):
         t = totals[v]
         print(f"village {v}: reward {t['reward']:.2f}  stock {t['stock']:.1f}"
@@ -113,7 +123,9 @@ def main():
 
     if args.ablation:
         scrambled, _ = run_episodes(observer, worker, args.episodes,
-                                    args.seed, scramble=True)
+                                    args.seed, scramble=True,
+                                    spawn_min=args.spawn_min,
+                                    spawn_max=args.spawn_max)
         for v in range(config.N_VILLAGES):
             print(f"ablation village {v}: reward "
                   f"{totals[v]['reward']:.2f} -> {scrambled[v]['reward']:.2f} "
