@@ -255,46 +255,182 @@ class Backend:
 
 
 class EmergentBackend(Backend):
-    """
-    Adapter for the real project. I have not seen the source, so this is the one
-    place to wire up. Each TODO says what to read. Keep it thin: copy numbers
-    out of the env into a Snapshot, do not let the viewer touch torch.
+    """Real env + checkpoints, wired to evaluate.py's policies/metrics.
 
-        env     = villages.env.environment.<your env class>(config)
-        policies from villages.training.checkpoints (load start/mid/final .pt)
-        table   = same function evaluate.py uses to print the token table
-                  (villages/training/analysis.py)
+    python view.py --backend real --ckpt-dir checkpoints
+    python view.py --backend real --checkpoint checkpoints/full/final.pt \
+        --spawn-min 5 --spawn-max 10
+    python evaluate.py --checkpoint checkpoints/full/final.pt --render \
+        --spawn-min 5 --spawn-max 10
     """
-    name = "emergent_villages"
+    name = "emergent_villages (real)"
 
-    def __init__(self, ckpt_dir="checkpoints", wolves=False, vocab=8):
-        # TODO: build env from config.py; list available checkpoints, e.g.
-        #   self.checkpoints = ["start", "mid", "final", "random"]
-        # "random" = freshly initialised networks (no load).
-        raise NotImplementedError("Wire EmergentBackend to your env/checkpoints (see docstring).")
+    def __init__(self, ckpt_dir="checkpoints", wolves=False, vocab=8,
+                 checkpoint=None, spawn_min=None, spawn_max=None):
+        import os
+        self.ckpt_dir = ckpt_dir
+        self.wolves_enabled = wolves
+        self.spawn_min, self.spawn_max = spawn_min, spawn_max
+        self._paths = {}
+        if os.path.isdir(ckpt_dir):
+            for root, _dirs, files in os.walk(ckpt_dir):
+                for f in sorted(files):
+                    if f.endswith(".pt"):
+                        path = os.path.join(root, f)
+                        name = os.path.relpath(path, ckpt_dir)[:-3]
+                        self._paths[name] = path
+        if checkpoint:
+            name = os.path.basename(checkpoint)[:-3] \
+                if checkpoint.endswith(".pt") else checkpoint
+            # keep the explicit path first / unambiguous
+            self._paths = {checkpoint: checkpoint, **self._paths}
+        self.checkpoints = list(self._paths) + ["random"]
+        self.ckpt = self.checkpoints[0]
+        self.env = None
+        self.obs = None
+        self.observer = self.worker = None
+        self.msg_len = self.vocab = None
+        self._reward = [0.0, 0.0]
+        self._sent = False
+        self._log = {0: [], 1: []}   # village -> [(message, rel_label)]
+        self._gen = None
 
     def load_checkpoint(self, name):
-        # TODO: load observer+worker policies for both villages (checkpoints.py)
-        raise NotImplementedError
+        import torch
+        import config
+        from villages.training.checkpoints import (load_checkpoint,
+                                                   load_checkpoint_meta)
+        from villages.training.networks import ObserverPolicy, WorkerPolicy
+        self.ckpt = name
+        meta = {}
+        if name != "random" and name in self._paths:
+            meta = load_checkpoint_meta(self._paths[name])
+        self.msg_len = meta.get("msg_len") or config.MSG_LEN
+        self.vocab = meta.get("vocab_size") or config.VOCAB_SIZE
+        if self.spawn_min is None:
+            self.spawn_min = meta.get("spawn_min")
+        if self.spawn_max is None:
+            self.spawn_max = meta.get("spawn_max")
+        self.ep_len = config.MAX_STEPS
+        self.patch_radius = config.WORKER_VIEW_RADIUS
+        self.observer = ObserverPolicy(self.msg_len, self.vocab)
+        self.worker = WorkerPolicy(self.msg_len, self.vocab)
+        if name != "random" and name in self._paths:
+            load_checkpoint(self._paths[name], self.observer, self.worker)
+        self.observer.eval()
+        self.worker.eval()
+        self._log = {0: [], 1: []}
+
+    def _make_env(self):
+        from villages.env.environment import VillagesEnv
+        return VillagesEnv(training=True, wolves_enabled=self.wolves_enabled,
+                           spawn_min=self.spawn_min,
+                           spawn_max=self.spawn_max,
+                           msg_len=self.msg_len, vocab_size=self.vocab)
 
     def reset(self, seed):
-        # TODO: env.reset(seed=seed); return self._snap(events=[])
-        raise NotImplementedError
+        import torch
+        if self.observer is None:
+            self.load_checkpoint(self.ckpt)
+        self.env = self._make_env()
+        self.obs = self.env.reset(seed=seed)
+        self._reward = [0.0, 0.0]
+        self._sent = False
+        self._gen = torch.Generator().manual_seed(seed)
+        return self._snap([])
 
     def step(self, greedy):
-        # TODO: observer policy(map) -> tokens (argmax if greedy else sample)
-        #       worker policy(patch, tokens) -> action; env.step(...)
-        #       return self._snap(events), done
-        raise NotImplementedError
+        import numpy as np
+        import torch
+        import config
+        from evaluate import _pick, _worker_pos
+        from villages.training.analysis import relative_label
+        env, obs = self.env, self.obs
+        actions = {}
+        self._sent = env.step_count % config.MESSAGE_INTERVAL == 0
+        with torch.no_grad():
+            if self._sent:
+                maps = [obs[f"v{v}_observer"]["map"] for v in range(2)]
+                lasts = [obs[f"v{v}_observer"]["last_message"]
+                         for v in range(2)]
+                steps = [obs[f"v{v}_observer"]["step"] for v in range(2)]
+                logits, _ = self.observer({
+                    "map": torch.as_tensor(np.asarray(maps)),
+                    "last_message": torch.as_tensor(np.asarray(lasts)),
+                    "step": torch.as_tensor(np.asarray(steps))})
+                messages = _pick(logits, not greedy, self._gen).numpy()
+                for v in range(2):
+                    actions[f"v{v}_observer"] = messages[v]
+                    self._log[v].append((
+                        tuple(int(t) for t in messages[v]),
+                        relative_label(_worker_pos(env, v),
+                                       env.resources.position_of(v))))
+            patches = [obs[f"v{v}_worker"]["patch"] for v in range(2)]
+            msgs = [obs[f"v{v}_worker"]["message"] for v in range(2)]
+            poss = [obs[f"v{v}_worker"]["position"] for v in range(2)]
+            stocks = [obs[f"v{v}_worker"]["village_stock"] for v in range(2)]
+            wlogits, _ = self.worker({
+                "patch": torch.as_tensor(np.asarray(patches)),
+                "message": torch.as_tensor(np.asarray(msgs, dtype=np.int64)),
+                "position": torch.as_tensor(np.asarray(poss)),
+                "village_stock": torch.as_tensor(np.asarray(stocks))})
+            wactions = _pick(wlogits, not greedy, self._gen).numpy()
+        for v in range(2):
+            actions[f"v{v}_worker"] = int(wactions[v])
+        self.obs, rewards, done, _info = env.step(actions)
+        for v in range(2):
+            self._reward[v] += rewards[f"v{v}_worker"]
+        return self._snap([]), done
 
     def token_table(self):
-        # TODO: {village: {token: (meaning, purity)}} from analysis.py
-        raise NotImplementedError
+        """{village: {first_token: (relative-direction meaning, purity)}}
+        from messages actually sent in this session (evaluate.py metric)."""
+        from collections import Counter, defaultdict
+        out = {}
+        for v in range(2):
+            by_token = defaultdict(Counter)
+            for message, label in self._log[v]:
+                if message:
+                    by_token[message[0]][label] += 1
+            table = {}
+            for tok in range(self.vocab or 8):
+                counts = by_token.get(tok)
+                if counts:
+                    label, n = counts.most_common(1)[0]
+                    table[tok] = (label, n / sum(counts.values()))
+                else:
+                    table[tok] = ("unused", 0.0)
+            out[v] = table
+        return out
 
     def _snap(self, events):
-        # TODO: map env state -> Snapshot (positions, walls per owner, stock,
-        #       message, whether a new message was sent this step, wolves)
-        raise NotImplementedError
+        import config
+        from evaluate import _worker_pos
+        env = self.env
+        villages = []
+        for v in range(2):
+            stock = float(env.resources.village_stock[v])
+            villages.append(VillageSnap(
+                pos=tuple(_worker_pos(env, v)),
+                resource=tuple(env.resources.position_of(v)),
+                stock=stock,
+                stock_max=max(float(config.RESOURCE_STOCK), stock),
+                walls=set(env.grid.walls_of(v)),
+                enclosed=set(env._enclosed[v]),
+                message=[int(t) for t in env.channels[v].last_message],
+                sent_now=self._sent,
+                reward_total=self._reward[v]))
+        wolves = [tuple(w.position) for w in getattr(env, "wolves", [])]
+        return Snapshot(env.step_count, self.ep_len, villages, wolves,
+                        events)
+
+
+def default_args(seed=1000, ckpt="final"):
+    """Viewer args for evaluate.py --render (no CLI parsing)."""
+    import argparse
+    return argparse.Namespace(tile=24, seed=seed, speed=4, sampled=True,
+                              paused=False, autoloop=False,
+                              purity=PURITY_MIN, ckpt=ckpt, out=".")
 
 
 # --------------------------------------------------------------------------- #
@@ -1277,6 +1413,9 @@ def main():
     ap = argparse.ArgumentParser(description="Emergent Villages live viewer")
     ap.add_argument("--backend", choices=["demo", "real"], default="demo")
     ap.add_argument("--ckpt-dir", default="checkpoints")
+    ap.add_argument("--checkpoint", default=None, help="explicit .pt path (real backend)")
+    ap.add_argument("--spawn-min", type=int, default=None)
+    ap.add_argument("--spawn-max", type=int, default=None)
     ap.add_argument("--ckpt", default="final", help="start/mid/final/random")
     ap.add_argument("--tile", type=int, default=24, help="tile size in px (auto-shrinks to fit the screen)")
     ap.add_argument("--seed", type=int, default=1000)
@@ -1292,7 +1431,9 @@ def main():
     global OUT_DIR
     OUT_DIR = Path(args.out)
     if args.backend == "real":
-        be = EmergentBackend(args.ckpt_dir, wolves=args.wolves, vocab=args.vocab)
+        be = EmergentBackend(args.ckpt_dir, wolves=args.wolves, vocab=args.vocab,
+                             checkpoint=args.checkpoint,
+                             spawn_min=args.spawn_min, spawn_max=args.spawn_max)
     else:
         be = DemoBackend(vocab=args.vocab, wolves=args.wolves)
     App(be, args).run()

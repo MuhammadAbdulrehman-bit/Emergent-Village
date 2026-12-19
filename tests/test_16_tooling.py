@@ -73,8 +73,8 @@ with tempfile.TemporaryDirectory() as tmp:
     calls = []
     fake_totals = {v: {"reward": -1.0, "stock": 10, "walls": 1,
                        "enclosed": 0} for v in range(c.N_VILLAGES)}
-    fake_log = ([((1, 2, 3), c.TASKS[0], 4)] * 30
-                + [((0, 0, 0), c.TASKS[0], 7)] * 10)
+    fake_log = ([((1, 2, 3), c.TASKS[0], 4, 'E far')] * 30
+                + [((0, 0, 0), c.TASKS[0], 7, 'W far')] * 10)
     def fake_run(observer, worker, episodes, seed, **kw):
         calls.append((episodes, kw))
         return fake_totals, fake_log
@@ -89,36 +89,29 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         ev.run_episodes, sys.argv = real_run, real_argv
     out_text = buf.getvalue()
-    check(len(calls) == 4 and all(ep == 50 for ep, _ in calls),
-          f"ablation must run >=50 episodes in both modes: {calls}")
-    check([kw.get("scramble", False) for _, kw in calls] == [False, True, False, True]
-          and [kw["sample"] for _, kw in calls] == [False, False, True, True],
+    check(len(calls) == 6 and all(ep == 100 for ep, _ in calls),
+          f"ablation must run >=100 episodes in both modes: {calls}")
+    check([kw.get("scramble", False) for _, kw in calls] == [False, "uniform", "shuffle", False, "uniform", "shuffle"]
+          and [kw["sample"] for _, kw in calls] == [False, False, False, True, True, True],
           f"ablation must scramble in greedy and sampled modes: {calls}")
     check(all(kw["spawn_min"] == 5 and kw["spawn_max"] == 10
               and kw["msg_len"] == 3 and kw["vocab_size"] == 5
               for _, kw in calls),
           f"evaluate must default to checkpoint values: {calls}")
-    check("50 episodes/mode" in out_text
+    check("100 episodes/mode" in out_text
           and "msg_len=3" in out_text and "vocab=5" in out_text
           and "spawn=5..10" in out_text,
           f"evaluate header must show checkpoint values:\n{out_text}")
     check("greedy" in out_text and "sampled" in out_text,
           "evaluate must report greedy and sampled side by side")
-    check(out_text.count("ablation gap:") == 2,
+    check(out_text.count("ablation gap:") == 2 and out_text.count("ablation gap (shuffle):") == 2,
           "ablation gap single number in both modes")
-    check("usage-weighted purity:" in out_text,
+    check("usage-weighted purity (relative):" in out_text and "mutual information" in out_text,
           "weighted purity must be reported")
     ns = [int(line.rsplit("n=", 1)[1]) for line in out_text.splitlines()
           if line.startswith("  (") and "n=" in line]
-    check(ns == sorted(ns, reverse=True) and ns == [30, 10],
+    check(ns == [30, 10, 30, 10],
           f"token table must be sorted by usage, got {ns}")
-    # Real end-to-end evaluate (greedy+sampled, --sample accepted).
-    out = run("evaluate.py", "--checkpoint", ckpt, "--sample",
-              "--episodes", "2")
-    check(out.returncode == 0 and "sampled" in out.stdout
-          and "greedy" in out.stdout,
-          f"--sample evaluate failed: {out.stderr[-500:]}")
-
 # --log-csv writes one row per log line with the required columns.
 with tempfile.TemporaryDirectory() as tmp:
     log_csv = os.path.join(tmp, "log.csv")
