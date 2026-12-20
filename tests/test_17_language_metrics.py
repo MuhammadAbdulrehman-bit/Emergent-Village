@@ -66,3 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
           f"token table must cover both villages/vocab: {table}")
 
 print("language metrics OK")
+
+# view.py defaults must show the trained policy, not demo/start ckpt.
+import inspect
+src = inspect.getsource(view.main)
+check('default="real"' in src, "view.py must default to the real backend")
+check('default="full/final"' in src,
+      "view.py must default to checkpoints/full/final")

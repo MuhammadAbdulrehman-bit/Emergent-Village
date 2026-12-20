@@ -284,7 +284,17 @@ class EmergentBackend(Backend):
                 if checkpoint.endswith(".pt") else checkpoint
             # keep the explicit path first / unambiguous
             self._paths = {checkpoint: checkpoint, **self._paths}
-        self.checkpoints = list(self._paths) + ["random"]
+        def _rank(name):
+            # Prefer the distant-spawn full run; never silently start on
+            # a start/mid checkpoint (that looks like a broken policy).
+            if name.endswith("full/final"):
+                return (0, name)
+            if name.endswith("/final") or name == "final":
+                return (1, name)
+            if name.endswith("/mid"):
+                return (2, name)
+            return (3, name)
+        self.checkpoints = sorted(self._paths, key=_rank) + ["random"]
         self.ckpt = self.checkpoints[0]
         self.env = None
         self.obs = None
@@ -311,6 +321,10 @@ class EmergentBackend(Backend):
             self.spawn_min = meta.get("spawn_min")
         if self.spawn_max is None:
             self.spawn_max = meta.get("spawn_max")
+        if self.spawn_min is None and "full" in str(name):
+            # checkpoints/full/* predate checkpoint meta; they were
+            # trained at spawn 5..10, so view them that way.
+            self.spawn_min, self.spawn_max = 5, 10
         self.ep_len = config.MAX_STEPS
         self.patch_radius = config.WORKER_VIEW_RADIUS
         self.observer = ObserverPolicy(self.msg_len, self.vocab)
@@ -320,6 +334,8 @@ class EmergentBackend(Backend):
         self.observer.eval()
         self.worker.eval()
         self._log = {0: [], 1: []}
+        print(f"[view] checkpoint={name} spawn={self.spawn_min}.."
+              f"{self.spawn_max} msg_len={self.msg_len} vocab={self.vocab}")
 
     def _make_env(self):
         from villages.env.environment import VillagesEnv
@@ -752,7 +768,7 @@ class App:
         self.running = True
 
         names = backend.checkpoints
-        self.ckpt_i = names.index(args.ckpt) if args.ckpt in names else min(2, len(names) - 1)
+        self.ckpt_i = names.index(args.ckpt) if args.ckpt in names else 0
         backend.load_checkpoint(names[self.ckpt_i])
         self.episode = 1
         self.seed = args.seed
@@ -1411,18 +1427,20 @@ class App:
 # --------------------------------------------------------------------------- #
 def main():
     ap = argparse.ArgumentParser(description="Emergent Villages live viewer")
-    ap.add_argument("--backend", choices=["demo", "real"], default="demo")
+    ap.add_argument("--backend", choices=["demo", "real"], default="real",
+                    help="real = trained policies (default); demo = synthetic")
     ap.add_argument("--ckpt-dir", default="checkpoints")
     ap.add_argument("--checkpoint", default=None, help="explicit .pt path (real backend)")
-    ap.add_argument("--spawn-min", type=int, default=None)
+    ap.add_argument("--spawn-min", type=int, default=None, help="worker spawn distance (full training: 5..10)")
     ap.add_argument("--spawn-max", type=int, default=None)
-    ap.add_argument("--ckpt", default="final", help="start/mid/final/random")
+    ap.add_argument("--ckpt", default="full/final", help="checkpoint name under --ckpt-dir")
     ap.add_argument("--tile", type=int, default=24, help="tile size in px (auto-shrinks to fit the screen)")
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--speed", type=int, default=4, help=f"index into {SPEEDS}")
     ap.add_argument("--vocab", type=int, default=8)
     ap.add_argument("--wolves", action="store_true")
-    ap.add_argument("--sampled", action="store_true", help="start in sampled mode (default greedy)")
+    ap.add_argument("--sampled", action="store_true", default=True, help="start sampled (default; greedy loops)")
+    ap.add_argument("--greedy", dest="sampled", action="store_false", help="start greedy")
     ap.add_argument("--paused", action="store_true")
     ap.add_argument("--autoloop", action="store_true", help="start a new episode 3 s after one ends")
     ap.add_argument("--purity", type=float, default=PURITY_MIN)
