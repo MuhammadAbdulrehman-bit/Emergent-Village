@@ -281,10 +281,8 @@ class EmergentBackend(Backend):
                         path = os.path.join(root, f)
                         name = os.path.relpath(path, ckpt_dir)[:-3]
                         self._paths[name] = path
+        self.explicit_checkpoint = checkpoint
         if checkpoint:
-            name = os.path.basename(checkpoint)[:-3] \
-                if checkpoint.endswith(".pt") else checkpoint
-            # keep the explicit path first / unambiguous
             self._paths = {checkpoint: checkpoint, **self._paths}
         def _rank(name):
             # Prefer the distant-spawn full run; never silently start on
@@ -296,7 +294,13 @@ class EmergentBackend(Backend):
             if name.endswith("/mid"):
                 return (2, name)
             return (3, name)
-        self.checkpoints = sorted(self._paths, key=_rank) + ["random"]
+        ranked = sorted(self._paths, key=_rank)
+        if checkpoint:
+            # Explicit --checkpoint must win over discovery ranking;
+            # otherwise e.g. full/final silently loads instead of the
+            # requested oracle checkpoint.
+            ranked = [checkpoint] + [n for n in ranked if n != checkpoint]
+        self.checkpoints = ranked + ["random"]
         self.ckpt = self.checkpoints[0]
         self.env = None
         self.obs = None
@@ -345,8 +349,19 @@ class EmergentBackend(Backend):
             print("[view] DESIGNED PROTOCOL (scripted oracle observer, "
                   f"not emergent) codebook-seed="
                   f"{self.oracle_codebook_seed}")
-        print(f"[view] checkpoint={name} spawn={self.spawn_min}.."
-              f"{self.spawn_max} msg_len={self.msg_len} vocab={self.vocab}")
+        self.channel = meta.get("channel", "rl")
+        self.message_pathway = bool(meta.get("message_pathway"))
+        self.message_interval = (1 if self.oracle_codebook_seed
+                                 is not None else
+                                 meta.get("message_interval")
+                                 or config.MESSAGE_INTERVAL)
+        print(f"[view] checkpoint={self._paths.get(name, name)} "
+              f"message_pathway={self.message_pathway} "
+              f"channel={self.channel} "
+              f"codebook_seed={self.oracle_codebook_seed} "
+              f"message_interval={self.message_interval} "
+              f"spawn={self.spawn_min}..{self.spawn_max} "
+              f"msg_len={self.msg_len} vocab={self.vocab}")
 
     def _make_env(self):
         from villages.env.environment import VillagesEnv
@@ -425,9 +440,17 @@ class EmergentBackend(Backend):
             wactions = _pick(wlogits, not greedy, self._gen).numpy()
         for v in range(2):
             actions[f"v{v}_worker"] = int(wactions[v])
-        self.obs, rewards, done, _info = env.step(actions)
+        self.obs, rewards, done, info = env.step(actions)
         for v in range(2):
             self._reward[v] += rewards[f"v{v}_worker"]
+        if done:
+            for v in range(2):
+                print(f"[view] episode end village {v}: "
+                      f"reward {self._reward[v]:.2f} "
+                      f"stock {info['village_stock'][v]} "
+                      f"walls {info['wall_count'][v]} "
+                      f"enclosed {info['enclosed_count'][v]}",
+                      flush=True)
         return self._snap([]), done
 
     def token_table(self):
@@ -473,7 +496,7 @@ class EmergentBackend(Backend):
                         events)
 
 
-def default_args(seed=1000, ckpt="final"):
+def default_args(seed=1000, ckpt=None):
     """Viewer args for evaluate.py --render (no CLI parsing)."""
     import argparse
     return argparse.Namespace(tile=24, seed=seed, speed=4, sampled=True,
@@ -1467,7 +1490,7 @@ def main():
                     help="DESIGNED PROTOCOL scripted observer seed")
     ap.add_argument("--spawn-min", type=int, default=None, help="worker spawn distance (full training: 5..10)")
     ap.add_argument("--spawn-max", type=int, default=None)
-    ap.add_argument("--ckpt", default="full/final", help="checkpoint name under --ckpt-dir")
+    ap.add_argument("--ckpt", default=None, help="checkpoint name under --ckpt-dir (default: explicit --checkpoint, else full/final)")
     ap.add_argument("--tile", type=int, default=24, help="tile size in px (auto-shrinks to fit the screen)")
     ap.add_argument("--seed", type=int, default=1000)
     ap.add_argument("--speed", type=int, default=4, help=f"index into {SPEEDS}")
@@ -1489,6 +1512,8 @@ def main():
                              oracle_codebook_seed=args.oracle_codebook_seed)
     else:
         be = DemoBackend(vocab=args.vocab, wolves=args.wolves)
+    print(f"[view] mode={'sampled' if args.sampled else 'greedy'} "
+          f"backend={args.backend}")
     App(be, args).run()
 
 
