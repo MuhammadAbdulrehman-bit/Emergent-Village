@@ -328,7 +328,10 @@ class EmergentBackend(Backend):
         self.ep_len = config.MAX_STEPS
         self.patch_radius = config.WORKER_VIEW_RADIUS
         self.observer = ObserverPolicy(self.msg_len, self.vocab)
-        self.worker = WorkerPolicy(self.msg_len, self.vocab)
+        self.worker = WorkerPolicy(
+            self.msg_len, self.vocab,
+            message_pathway=bool(meta.get("message_pathway")),
+            no_message=bool(meta.get("no_message")))
         if name != "random" and name in self._paths:
             load_checkpoint(self._paths[name], self.observer, self.worker)
         self.observer.eval()
@@ -385,10 +388,14 @@ class EmergentBackend(Backend):
             msgs = [obs[f"v{v}_worker"]["message"] for v in range(2)]
             poss = [obs[f"v{v}_worker"]["position"] for v in range(2)]
             stocks = [obs[f"v{v}_worker"]["village_stock"] for v in range(2)]
+            sinces = [obs[f"v{v}_worker"].get(
+                "steps_since_message", [0.0]) for v in range(2)]
             wlogits, _ = self.worker({
                 "patch": torch.as_tensor(np.asarray(patches)),
                 "message": torch.as_tensor(np.asarray(msgs, dtype=np.int64)),
                 "position": torch.as_tensor(np.asarray(poss)),
+                "steps_since_message": torch.as_tensor(
+                    np.asarray(sinces, dtype=np.float32)),
                 "village_stock": torch.as_tensor(np.asarray(stocks))})
             wactions = _pick(wlogits, not greedy, self._gen).numpy()
         for v in range(2):

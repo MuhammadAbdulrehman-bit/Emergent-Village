@@ -25,8 +25,9 @@ import torch
 import config
 from villages.env.environment import VillagesEnv
 from villages.env.grid import zone_of
-from villages.training.analysis import (meaning_table, message_purity,
-                                        mutual_information, relative_label,
+from villages.training.analysis import (meaning_table, message_entropy_bits,
+                                        message_purity, mutual_information,
+                                        purity_lift, relative_label,
                                         shuffled_mi, weighted_purity)
 from villages.training.checkpoints import (load_checkpoint,
                                            load_checkpoint_meta)
@@ -61,15 +62,17 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
     messages; "shuffle" = messages drawn from shuffle_pool (the
     observer's own messages from other steps/episodes).
 
-    Log entries: (message, task, zone, relative_label).
+    Log entries: (message, task, zone, relative_label, distance).
     """
     msg_len = config.MSG_LEN if msg_len is None else msg_len
     vocab_size = config.VOCAB_SIZE if vocab_size is None else vocab_size
     rng = np.random.default_rng(seed)
     generator = torch.Generator().manual_seed(seed)
-    totals = {v: {"reward": 0.0, "stock": 0, "walls": 0, "enclosed": 0}
+    totals = {v: {"reward": 0.0, "stock": 0, "walls": 0, "enclosed": 0,
+                  "listener_kl": 0.0}
               for v in range(config.N_VILLAGES)}
     log = []
+    kl_sum, kl_n = 0.0, 0
     done_eps = 0
     while done_eps < episodes:
         batch = min(BATCH_ENVS, episodes - done_eps)
@@ -104,12 +107,13 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
                             i += 1
                             actions_list[ep][f"v{v}_observer"] = message
                             sx, sy = env.resources.position_of(v)
+                            wx, wy = _worker_pos(env, v)
                             log.append((
                                 tuple(int(t) for t in message),
                                 config.TASKS[0], zone_of(sx, sy),
-                                relative_label(_worker_pos(env, v),
-                                               (sx, sy))))
-                patches, msgs, poss, stocks = [], [], [], []
+                                relative_label((wx, wy), (sx, sy)),
+                                max(abs(wx - sx), abs(wy - sy))))
+                patches, msgs, poss, stocks, sinces = [], [], [], [], []
                 for obs in obs_list:
                     for v in range(config.N_VILLAGES):
                         w = obs[f"v{v}_worker"]
@@ -124,12 +128,28 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
                             msgs.append(w["message"])
                         poss.append(w["position"])
                         stocks.append(w["village_stock"])
-                wlogits, _ = worker({
+                        sinces.append(w.get("steps_since_message",
+                                            np.zeros(1, dtype=np.float32)))
+                worker_obs = {
                     "patch": torch.as_tensor(np.asarray(patches)),
                     "message": torch.as_tensor(
                         np.asarray(msgs, dtype=np.int64)),
                     "position": torch.as_tensor(np.asarray(poss)),
-                    "village_stock": torch.as_tensor(np.asarray(stocks))})
+                    "steps_since_message": torch.as_tensor(
+                        np.asarray(sinces, dtype=np.float32)),
+                    "village_stock": torch.as_tensor(np.asarray(stocks))}
+                wlogits, _ = worker(worker_obs)
+                if step % config.MESSAGE_INTERVAL == 0 and len(msgs) > 1:
+                    # Listener metric: KL(true-msg dist || shuffled-msg)
+                    shuffled_obs = dict(worker_obs)
+                    shuffled_obs["message"] = torch.roll(
+                        worker_obs["message"], shifts=1, dims=0)
+                    slogits, _ = worker(shuffled_obs)
+                    p_ = torch.softmax(wlogits, dim=-1)
+                    q_ = torch.softmax(slogits, dim=-1)
+                    kl = (p_ * (torch.log(p_ + 1e-9)
+                                - torch.log(q_ + 1e-9))).sum(-1)
+                    kl_sum += float(kl.sum()); kl_n += int(kl.numel())
                 wactions = _pick(wlogits, sample, generator).numpy()
             i = 0
             for ep, env in enumerate(envs):
@@ -149,6 +169,7 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
     for v in totals:
         for key in totals[v]:
             totals[v][key] /= episodes
+        totals[v]["listener_kl"] = kl_sum / kl_n if kl_n else 0.0
     return totals, log
 
 
@@ -163,6 +184,8 @@ def report_mode(name, totals, uniform=None, shuffled=None):
         f"walls {t['walls']:.1f} enclosed {t['enclosed']:.1f}"
         for v, t in sorted(totals.items()))
     print(line)
+    print(f"{'':>8}  listener KL (true vs shuffled message): "
+          f"{totals[0].get('listener_kl', 0.0):.3f}")
     if uniform is not None:
         print(f"{'':>8}  uniform-scramble reward "
               f"{mean_reward(uniform):.2f}  ablation gap: "
@@ -174,10 +197,13 @@ def report_mode(name, totals, uniform=None, shuffled=None):
 
 
 def report_language(name, log, seed):
-    """Token table + purity (zone and relative) + MI for one mode."""
-    print(f"\ntoken meaning ({name}, sorted by usage):")
-    zone_table = meaning_table(log, 2)
-    rel_table = meaning_table(log, 3)
+    """Token table + purity/lift + MI, restricted to distance >= 3
+    (worker cannot see the resource in its 5x5 patch there)."""
+    far = [e for e in log if len(e) > 4 and e[4] >= 3]
+    print(f"\ntoken meaning ({name}, sorted by usage, "
+          f"distance>=3 only, n={len(far)}/{len(log)}):")
+    zone_table = meaning_table(far, 2)
+    rel_table = meaning_table(far, 3)
     zone_purity = message_purity(zone_table)
     rel_purity = message_purity(rel_table)
     for message, counts in sorted(
@@ -187,15 +213,20 @@ def report_language(name, log, seed):
         n = sum(counts.values())
         print(f"  {message}: {rel}  rel-purity {rel_purity[message]:.2f}"
               f"  zone {zone} purity {zone_purity[message]:.2f}  n={n}")
-    print(f"usage-weighted purity (zone): {weighted_purity(zone_table):.2f}")
-    print(f"usage-weighted purity (relative): "
-          f"{weighted_purity(rel_table):.2f}")
-    pairs = [(entry[0], entry[3]) for entry in log]
+    for label, table in (("zone", zone_table), ("relative", rel_table)):
+        wp, baseline, lift = purity_lift(table)
+        print(f"usage-weighted purity ({label}): {wp:.2f}  "
+              f"majority baseline {baseline:.2f}  lift {lift:.2f}x")
+    entropy, distinct = message_entropy_bits(far)
+    print(f"distinct messages used: {distinct}  "
+          f"message entropy: {entropy:.3f} bits")
+    pairs = [(entry[0], entry[3]) for entry in far]
     mi, maximum = mutual_information(pairs)
     control = shuffled_mi(pairs, np.random.default_rng(seed))
     print(f"mutual information message<->relative direction: "
           f"{mi:.3f} bits (max possible {maximum:.3f}, "
-          f"shuffled control {control:.3f})")
+          f"shuffled control {control:.3f}, "
+          f"chance-corrected {mi - control:.3f})")
 
 
 def main():
@@ -221,6 +252,11 @@ def main():
                         help="message length (checkpoint value wins)")
     parser.add_argument("--vocab-size", type=int, default=None,
                         help="vocabulary size (checkpoint value wins)")
+    parser.add_argument("--no-message", action="store_true",
+                        help="zero worker message input (control)")
+    parser.add_argument("--message-pathway", action="store_true",
+                        help="dedicated message embedding architecture "
+                             "(default: checkpoint value)")
     args = parser.parse_args()
 
     if args.render:
@@ -243,7 +279,11 @@ def main():
     episodes = max(args.episodes, 100)
 
     observer = ObserverPolicy(msg_len, vocab_size)
-    worker = WorkerPolicy(msg_len, vocab_size)
+    worker = WorkerPolicy(
+        msg_len, vocab_size,
+        message_pathway=args.message_pathway
+        or bool(meta.get("message_pathway")),
+        no_message=args.no_message or bool(meta.get("no_message")))
     step = load_checkpoint(args.checkpoint, observer, worker)
     observer.eval()
     worker.eval()
@@ -251,7 +291,11 @@ def main():
           f"{episodes} episodes/mode, randomised layout, "
           f"msg_len={msg_len or config.MSG_LEN} "
           f"vocab={vocab_size or config.VOCAB_SIZE} "
-          f"spawn={spawn_min}..{spawn_max}")
+          f"spawn={spawn_min}..{spawn_max} "
+          f"shaping_coef={meta.get('shaping_coef', 0)} "
+          f"channel={meta.get('channel', 'rl')} "
+          f"message_pathway={worker.message_pathway} "
+          f"no_message={worker.no_message}")
 
     common = dict(spawn_min=spawn_min, spawn_max=spawn_max,
                   msg_len=msg_len, vocab_size=vocab_size)
