@@ -152,3 +152,21 @@ boundaries, held MESSAGE_INTERVAL steps like a real message), constant
 message (one fixed message all episode, for the 3 most-used messages),
 and cross-village swap (each worker receives the other village's
 observer messages from the same episode).
+
+## Oracle codebook (DESIGNED protocol, not emergent)
+
+`run_oracle_observer.py --codebook-seed N` replaces the observer with a
+script: one token encodes direction from worker to its own resource
+(8 compass directions + "here"; distance bucket in the second token at
+vocab 8, or packed into one token when vocab >= 27) under a random
+token-to-direction permutation fixed by the seed. The worker is never
+told the mapping. Message interval is 1 step in this mode (fresh token
+every step), unlike the emergent setup's MESSAGE_INTERVAL. This is a
+designed protocol and a comprehension ceiling/control -- it must be
+labelled "DESIGNED PROTOCOL (scripted oracle, not emergent)" in all
+outputs (training log, evaluate, viewer, checkpoint meta
+`designed_protocol: true`), and never reported as emergent language.
+Evaluation of oracle checkpoints reports true-codebook, shuffled-message
+and wrong-codebook (seed+1) rewards, sampled, 100 episodes; a
+worker-seed x observer-seed comprehension matrix over seeds 0,1,2 is
+available via `evaluate.py --codebook-matrix ckpt0,ckpt1,ckpt2`.

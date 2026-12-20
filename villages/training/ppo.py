@@ -61,7 +61,8 @@ class Trainer:
                  spawn_min=None, spawn_max=None, entropy_coef_obs=None,
                  msg_len=None, vocab_size=None, oracle_observer=False,
                  shaping_coef=0.0, channel="rl", gumbel_tau=1.0,
-                 message_pathway=False, no_message=False):
+                 message_pathway=False, no_message=False,
+                 oracle_codebook_seed=None):
         self.entropy_coef = entropy_coef
         self.entropy_coef_obs = (entropy_coef if entropy_coef_obs is None
                                  else entropy_coef_obs)
@@ -75,6 +76,9 @@ class Trainer:
         # Gumbel channel needs the differentiable message pathway.
         self.message_pathway = message_pathway or channel == "gumbel"
         self.no_message = no_message
+        self.oracle_codebook_seed = oracle_codebook_seed
+        if oracle_codebook_seed is not None:
+            self.oracle_observer = True
         self.total_steps_target = None
         self.listener_kl = 0.0
         self.spawn_min = spawn_min
@@ -98,6 +102,9 @@ class Trainer:
             env_kwargs["spawn_max"] = spawn_max
         env_kwargs["msg_len"] = self.msg_len
         env_kwargs["vocab_size"] = self.vocab_size
+        if oracle_codebook_seed is not None:
+            # Designed protocol: fresh direction token every step.
+            env_kwargs["message_interval"] = 1
         self.device = torch.device(device)
         self.n_envs = n_envs
         self.rollout_steps = rollout_steps
@@ -188,10 +195,16 @@ class Trainer:
             w_actions, w_logp, w_values = self._act(
                 self.worker, [self.obs[i][f"v{v}_worker"] for i, v in flat])
             if self.oracle_observer:
-                from villages.training.oracle import oracle_message
+                from villages.training.oracle import (codebook_message,
+                                                      oracle_message)
                 for k, (i, v) in enumerate(flat):
-                    o_actions[k] = oracle_message(self.envs[i], v,
-                                                  self.msg_len)
+                    if self.oracle_codebook_seed is not None:
+                        o_actions[k] = codebook_message(
+                            self.envs[i], v, self.oracle_codebook_seed,
+                            self.msg_len, self.vocab_size)
+                    else:
+                        o_actions[k] = oracle_message(self.envs[i], v,
+                                                      self.msg_len)
             for k, (i, v) in enumerate(flat):
                 if self.oracle_observer:
                     continue

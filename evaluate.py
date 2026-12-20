@@ -55,7 +55,8 @@ def _worker_pos(env, village):
 def run_episodes(observer, worker, episodes, seed, training_layout=True,
                  scramble=False, render=False, spawn_min=None,
                  spawn_max=None, sample=False, msg_len=None,
-                 vocab_size=None, shuffle_pool=None, compute_listener_kl=True):
+                 vocab_size=None, shuffle_pool=None, compute_listener_kl=True,
+                 oracle_codebook_seed=None):
     """Run episodes in parallel envs (batched policy forwards).
 
     scramble: False = real messages; True/"uniform" = uniform-random
@@ -83,16 +84,36 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
         batch = min(BATCH_ENVS, episodes - done_eps)
         envs, obs_list = [], []
         for ep in range(batch):
-            env = VillagesEnv(training=training_layout,
-                              spawn_min=spawn_min, spawn_max=spawn_max,
-                              msg_len=msg_len, vocab_size=vocab_size)
+            env = VillagesEnv(
+                training=training_layout, spawn_min=spawn_min,
+                spawn_max=spawn_max, msg_len=msg_len,
+                vocab_size=vocab_size,
+                message_interval=1 if oracle_codebook_seed is not None
+                else None)
             obs_list.append(env.reset(seed=seed + done_eps + ep))
             envs.append(env)
         infos = [None] * batch
         for step in range(config.MAX_STEPS):
             actions_list = [dict() for _ in range(batch)]
             with torch.no_grad():
-                if step % config.MESSAGE_INTERVAL == 0:
+                if oracle_codebook_seed is not None:
+                    # DESIGNED PROTOCOL: scripted observer, fresh token
+                    # every step (message interval 1).
+                    from villages.training.oracle import codebook_message
+                    for ep, env in enumerate(envs):
+                        for v in range(config.N_VILLAGES):
+                            message = codebook_message(
+                                env, v, oracle_codebook_seed, msg_len,
+                                vocab_size)
+                            actions_list[ep][f"v{v}_observer"] = message
+                            sx, sy = env.resources.position_of(v)
+                            wx, wy = _worker_pos(env, v)
+                            log.append((
+                                tuple(int(t) for t in message),
+                                config.TASKS[0], zone_of(sx, sy),
+                                relative_label((wx, wy), (sx, sy)),
+                                max(abs(wx - sx), abs(wy - sy))))
+                elif step % config.MESSAGE_INTERVAL == 0:
                     maps, lasts, steps = [], [], []
                     for obs in obs_list:
                         for v in range(config.N_VILLAGES):
@@ -249,7 +270,7 @@ def report_language(name, log, seed):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checkpoint", required=True)
+    parser.add_argument("--checkpoint", required=False, default=None)
     parser.add_argument("--episodes", type=int, default=100)
     parser.add_argument("--seed", type=int, default=1000)
     parser.add_argument("--ablation", action="store_true",
@@ -272,6 +293,13 @@ def main():
                         help="vocabulary size (checkpoint value wins)")
     parser.add_argument("--no-message", action="store_true",
                         help="zero worker message input (control)")
+    parser.add_argument("--oracle-codebook-seed", type=int, default=None,
+                        help="DESIGNED PROTOCOL scripted observer seed "
+                             "(default: checkpoint meta)")
+    parser.add_argument("--codebook-matrix", default=None,
+                        help="comma-separated checkpoints for codebook "
+                             "seeds 0,1,2; prints worker x observer "
+                             "comprehension matrix (DESIGNED PROTOCOL)")
     parser.add_argument("--message-pathway", action="store_true",
                         help="dedicated message embedding architecture "
                              "(default: checkpoint value)")
@@ -287,6 +315,39 @@ def main():
         view.App(backend, view.default_args(seed=args.seed)).run()
         return
 
+    if args.codebook_matrix:
+        label = "DESIGNED PROTOCOL (scripted oracle, not emergent)"
+        paths = [p.strip() for p in args.codebook_matrix.split(",")]
+        if len(paths) != 3:
+            parser.error("--codebook-matrix needs 3 checkpoints "
+                         "(seeds 0,1,2)")
+        episodes = max(args.episodes, 100)
+        print(f"[{label}] cross-village comprehension matrix, sampled "
+              f"{episodes} episodes/cell")
+        print("worker\\observer  seed0   seed1   seed2")
+        for worker_seed, path in enumerate(paths):
+            m = load_checkpoint_meta(path)
+            o = ObserverPolicy(m.get("msg_len"), m.get("vocab_size"))
+            w = WorkerPolicy(m.get("msg_len"), m.get("vocab_size"),
+                             message_pathway=bool(
+                                 m.get("message_pathway")))
+            load_checkpoint(path, o, w)
+            o.eval(); w.eval()
+            row = []
+            for observer_seed in range(3):
+                totals_, _ = run_episodes(
+                    o, w, episodes, args.seed, sample=True,
+                    spawn_min=m.get("spawn_min", 5),
+                    spawn_max=m.get("spawn_max", 10),
+                    msg_len=m.get("msg_len"),
+                    vocab_size=m.get("vocab_size"),
+                    oracle_codebook_seed=observer_seed)
+                row.append(mean_reward(totals_))
+            print(f"seed{worker_seed}           "
+                  + "  ".join(f"{r:6.2f}" for r in row))
+        return
+    if not args.checkpoint:
+        parser.error("--checkpoint is required (or --codebook-matrix)")
     meta = load_checkpoint_meta(args.checkpoint)
     msg_len = meta.get("msg_len", args.msg_len)
     vocab_size = meta.get("vocab_size", args.vocab_size)
@@ -317,6 +378,31 @@ def main():
 
     common = dict(spawn_min=spawn_min, spawn_max=spawn_max,
                   msg_len=msg_len, vocab_size=vocab_size)
+    oracle_seed = args.oracle_codebook_seed
+    if oracle_seed is None:
+        oracle_seed = meta.get("oracle_codebook_seed")
+    if oracle_seed is not None:
+        label = "DESIGNED PROTOCOL (scripted oracle, not emergent)"
+        print(f"[{label}] codebook-seed={oracle_seed} sampled "
+              f"{episodes} episodes")
+        true_totals, true_log = run_episodes(
+            observer, worker, episodes, args.seed, sample=True,
+            oracle_codebook_seed=oracle_seed, **common)
+        pool = [entry[0] for entry in true_log]
+        shuffled_totals, _ = run_episodes(
+            observer, worker, episodes, args.seed, sample=True,
+            oracle_codebook_seed=oracle_seed, scramble="shuffle",
+            shuffle_pool=pool, **common)
+        wrong_totals, _ = run_episodes(
+            observer, worker, episodes, args.seed, sample=True,
+            oracle_codebook_seed=oracle_seed + 1, **common)
+        for name_, totals_ in (("true-codebook", true_totals),
+                               ("shuffled-message", shuffled_totals),
+                               ("wrong-codebook", wrong_totals)):
+            print(f"  [{label}] {name_}: reward "
+                  f"{mean_reward(totals_):.2f}  gap vs true: "
+                  f"{mean_reward(true_totals) - mean_reward(totals_):.2f}")
+        return
     results = {}
     for name, sample in (("greedy", False), ("sampled", True)):
         totals, log = run_episodes(observer, worker, episodes, args.seed,
