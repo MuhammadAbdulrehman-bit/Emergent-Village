@@ -266,11 +266,13 @@ class EmergentBackend(Backend):
     name = "emergent_villages (real)"
 
     def __init__(self, ckpt_dir="checkpoints", wolves=False, vocab=8,
-                 checkpoint=None, spawn_min=None, spawn_max=None):
+                 checkpoint=None, spawn_min=None, spawn_max=None,
+                 oracle_codebook_seed=None):
         import os
         self.ckpt_dir = ckpt_dir
         self.wolves_enabled = wolves
         self.spawn_min, self.spawn_max = spawn_min, spawn_max
+        self.oracle_codebook_seed = oracle_codebook_seed
         self._paths = {}
         if os.path.isdir(ckpt_dir):
             for root, _dirs, files in os.walk(ckpt_dir):
@@ -337,6 +339,12 @@ class EmergentBackend(Backend):
         self.observer.eval()
         self.worker.eval()
         self._log = {0: [], 1: []}
+        if self.oracle_codebook_seed is None:
+            self.oracle_codebook_seed = meta.get("oracle_codebook_seed")
+        if self.oracle_codebook_seed is not None:
+            print("[view] DESIGNED PROTOCOL (scripted oracle observer, "
+                  f"not emergent) codebook-seed="
+                  f"{self.oracle_codebook_seed}")
         print(f"[view] checkpoint={name} spawn={self.spawn_min}.."
               f"{self.spawn_max} msg_len={self.msg_len} vocab={self.vocab}")
 
@@ -345,7 +353,10 @@ class EmergentBackend(Backend):
         return VillagesEnv(training=True, wolves_enabled=self.wolves_enabled,
                            spawn_min=self.spawn_min,
                            spawn_max=self.spawn_max,
-                           msg_len=self.msg_len, vocab_size=self.vocab)
+                           msg_len=self.msg_len, vocab_size=self.vocab,
+                           message_interval=1
+                           if self.oracle_codebook_seed is not None
+                           else None)
 
     def reset(self, seed):
         import torch
@@ -366,9 +377,23 @@ class EmergentBackend(Backend):
         from villages.training.analysis import relative_label
         env, obs = self.env, self.obs
         actions = {}
-        self._sent = env.step_count % config.MESSAGE_INTERVAL == 0
+        self._sent = (self.oracle_codebook_seed is not None
+                      or env.step_count % config.MESSAGE_INTERVAL == 0)
         with torch.no_grad():
-            if self._sent:
+            if self.oracle_codebook_seed is not None:
+                # DESIGNED PROTOCOL: scripted observer, fresh token
+                # every step.
+                from villages.training.oracle import codebook_message
+                for v in range(2):
+                    message = codebook_message(
+                        env, v, self.oracle_codebook_seed, self.msg_len,
+                        self.vocab)
+                    actions[f"v{v}_observer"] = message
+                    self._log[v].append((
+                        tuple(int(t) for t in message),
+                        relative_label(_worker_pos(env, v),
+                                       env.resources.position_of(v))))
+            elif self._sent:
                 maps = [obs[f"v{v}_observer"]["map"] for v in range(2)]
                 lasts = [obs[f"v{v}_observer"]["last_message"]
                          for v in range(2)]
@@ -1438,6 +1463,8 @@ def main():
                     help="real = trained policies (default); demo = synthetic")
     ap.add_argument("--ckpt-dir", default="checkpoints")
     ap.add_argument("--checkpoint", default=None, help="explicit .pt path (real backend)")
+    ap.add_argument("--oracle-codebook-seed", type=int, default=None,
+                    help="DESIGNED PROTOCOL scripted observer seed")
     ap.add_argument("--spawn-min", type=int, default=None, help="worker spawn distance (full training: 5..10)")
     ap.add_argument("--spawn-max", type=int, default=None)
     ap.add_argument("--ckpt", default="full/final", help="checkpoint name under --ckpt-dir")
@@ -1458,7 +1485,8 @@ def main():
     if args.backend == "real":
         be = EmergentBackend(args.ckpt_dir, wolves=args.wolves, vocab=args.vocab,
                              checkpoint=args.checkpoint,
-                             spawn_min=args.spawn_min, spawn_max=args.spawn_max)
+                             spawn_min=args.spawn_min, spawn_max=args.spawn_max,
+                             oracle_codebook_seed=args.oracle_codebook_seed)
     else:
         be = DemoBackend(vocab=args.vocab, wolves=args.wolves)
     App(be, args).run()

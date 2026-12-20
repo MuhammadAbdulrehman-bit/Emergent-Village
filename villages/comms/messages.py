@@ -31,10 +31,12 @@ def validate_message(message, msg_len=None, vocab_size=None):
 class MessageChannel:
     """One village's observer-to-worker channel."""
 
-    def __init__(self, msg_len=None, vocab_size=None):
+    def __init__(self, msg_len=None, vocab_size=None, interval=None):
         self.msg_len = config.MSG_LEN if msg_len is None else msg_len
         self.vocab_size = (config.VOCAB_SIZE if vocab_size is None
                            else vocab_size)
+        self.interval = (config.MESSAGE_INTERVAL if interval is None
+                         else interval)
         self.reset()
 
     def reset(self):
@@ -43,12 +45,12 @@ class MessageChannel:
 
     def steps_since_last(self, step):
         if self._last_sent_step is None:
-            return config.MESSAGE_INTERVAL
+            return self.interval
         return step - self._last_sent_step
 
     def can_send(self, step):
         return (self._last_sent_step is None
-                or step - self._last_sent_step >= config.MESSAGE_INTERVAL)
+                or step - self._last_sent_step >= self.interval)
 
     def send(self, step, message):
         """Offer a message at this step. Returns True if it was accepted;

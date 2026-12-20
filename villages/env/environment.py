@@ -26,7 +26,7 @@ class VillagesEnv:
     def __init__(self, training=False, wolves_enabled=None,
                  spawn_radius=None, harvest_only=False,
                  spawn_min=None, spawn_max=None,
-                 msg_len=None, vocab_size=None):
+                 msg_len=None, vocab_size=None, message_interval=None):
         self.spawn_radius = spawn_radius
         self.spawn_min = spawn_min
         self.spawn_max = spawn_max
@@ -39,7 +39,8 @@ class VillagesEnv:
         self.grid = Grid()
         self.resources = Resources()
         self.agents = ag.make_agents()
-        self.channels = [MessageChannel(msg_len, vocab_size)
+        self.channels = [MessageChannel(msg_len, vocab_size,
+                                       interval=message_interval)
                          for _ in range(config.N_VILLAGES)]
         self.step_count = 0
         self.done = False
