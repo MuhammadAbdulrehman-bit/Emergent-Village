@@ -144,3 +144,11 @@ and chance-corrected value (raw minus control), listener KL between
 worker action distributions under true vs shuffled messages (also
 logged during training), and uniform-scramble + shuffle-control
 ablation gaps.
+
+With `--ablation`, sampled mode additionally runs (100 episodes each,
+reward gap vs the true-message run printed for each):
+interval-matched shuffle (pool message redrawn only at message
+boundaries, held MESSAGE_INTERVAL steps like a real message), constant
+message (one fixed message all episode, for the 3 most-used messages),
+and cross-village swap (each worker receives the other village's
+observer messages from the same episode).

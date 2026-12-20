@@ -55,12 +55,16 @@ def _worker_pos(env, village):
 def run_episodes(observer, worker, episodes, seed, training_layout=True,
                  scramble=False, render=False, spawn_min=None,
                  spawn_max=None, sample=False, msg_len=None,
-                 vocab_size=None, shuffle_pool=None):
+                 vocab_size=None, shuffle_pool=None, compute_listener_kl=True):
     """Run episodes in parallel envs (batched policy forwards).
 
     scramble: False = real messages; True/"uniform" = uniform-random
-    messages; "shuffle" = messages drawn from shuffle_pool (the
-    observer's own messages from other steps/episodes).
+    messages; "shuffle" = pool message redrawn every step;
+    "shuffle_interval" = pool message redrawn only at message
+    boundaries and held for MESSAGE_INTERVAL steps, like a real one;
+    ("constant", message) = one fixed message all episode;
+    "swap" = cross-village swap, each worker gets the other village's
+    observer message from the same episode.
 
     Log entries: (message, task, zone, relative_label, distance).
     """
@@ -73,6 +77,7 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
               for v in range(config.N_VILLAGES)}
     log = []
     kl_sum, kl_n = 0.0, 0
+    held = {}   # (ep, village) -> interval-matched shuffled message
     done_eps = 0
     while done_eps < episodes:
         batch = min(BATCH_ENVS, episodes - done_eps)
@@ -114,13 +119,25 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
                                 relative_label((wx, wy), (sx, sy)),
                                 max(abs(wx - sx), abs(wy - sy))))
                 patches, msgs, poss, stocks, sinces = [], [], [], [], []
-                for obs in obs_list:
+                for ep, obs in enumerate(obs_list):
                     for v in range(config.N_VILLAGES):
                         w = obs[f"v{v}_worker"]
                         patches.append(w["patch"])
-                        if scramble == "shuffle" and shuffle_pool:
+                        if scramble == "shuffle_interval" and shuffle_pool:
+                            if (step % config.MESSAGE_INTERVAL == 0
+                                    or (ep, v) not in held):
+                                held[(ep, v)] = shuffle_pool[
+                                    rng.integers(len(shuffle_pool))]
+                            msgs.append(held[(ep, v)])
+                        elif scramble == "shuffle" and shuffle_pool:
                             msgs.append(shuffle_pool[
                                 rng.integers(len(shuffle_pool))])
+                        elif isinstance(scramble, tuple) \
+                                and scramble[0] == "constant":
+                            msgs.append(np.asarray(scramble[1],
+                                                   dtype=np.int64))
+                        elif scramble == "swap":
+                            msgs.append(obs[f"v{1 - v}_worker"]["message"])
                         elif scramble:
                             msgs.append(rng.integers(0, vocab_size,
                                                      size=msg_len))
@@ -139,7 +156,8 @@ def run_episodes(observer, worker, episodes, seed, training_layout=True,
                         np.asarray(sinces, dtype=np.float32)),
                     "village_stock": torch.as_tensor(np.asarray(stocks))}
                 wlogits, _ = worker(worker_obs)
-                if step % config.MESSAGE_INTERVAL == 0 and len(msgs) > 1:
+                if (compute_listener_kl and step % config.MESSAGE_INTERVAL == 0
+                    and len(msgs) > 1):
                     # Listener metric: KL(true-msg dist || shuffled-msg)
                     shuffled_obs = dict(worker_obs)
                     shuffled_obs["message"] = torch.roll(
@@ -315,6 +333,25 @@ def main():
                                        sample=sample, **common)
         results[name] = (totals, log)
         report_mode(name, totals, uniform, shuffled)
+        if args.ablation and name == "sampled":
+            pool = [entry[0] for entry in log]
+            true_reward = mean_reward(totals)
+            print("  extra sampled ablations (100 episodes each):")
+            extra = [("interval-matched shuffle",
+                      dict(scramble="shuffle_interval",
+                           shuffle_pool=pool)),
+                     ("cross-village swap", dict(scramble="swap"))]
+            from collections import Counter
+            for message, _ in Counter(pool).most_common(3):
+                extra.append((f"constant message {message}",
+                              dict(scramble=("constant", message))))
+            for label, kw in extra:
+                ablated, _ = run_episodes(
+                    observer, worker, episodes, args.seed, sample=True,
+                    **common, **kw)
+                reward = mean_reward(ablated)
+                print(f"    {label}: reward {reward:.2f}  "
+                      f"ablation gap: {true_reward - reward:.2f}")
     for name in ("greedy", "sampled"):
         report_language(name, results[name][1], args.seed)
 

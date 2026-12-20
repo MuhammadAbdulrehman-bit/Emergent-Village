@@ -89,10 +89,12 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         ev.run_episodes, sys.argv = real_run, real_argv
     out_text = buf.getvalue()
-    check(len(calls) == 6 and all(ep == 100 for ep, _ in calls),
+    check(len(calls) == 10 and all(ep == 100 for ep, _ in calls),
           f"ablation must run >=100 episodes in both modes: {calls}")
-    check([kw.get("scramble", False) for _, kw in calls] == [False, "uniform", "shuffle", False, "uniform", "shuffle"]
-          and [kw["sample"] for _, kw in calls] == [False, False, False, True, True, True],
+    check([kw.get("scramble", False) for _, kw in calls] == [False, "uniform", "shuffle", False, "uniform", "shuffle",
+           "shuffle_interval", "swap", ("constant", (1, 2, 3)),
+           ("constant", (0, 0, 0))]
+          and [kw["sample"] for _, kw in calls] == [False, False, False, True, True, True, True, True, True, True],
           f"ablation must scramble in greedy and sampled modes: {calls}")
     check(all(kw["spawn_min"] == 5 and kw["spawn_max"] == 10
               and kw["msg_len"] == 3 and kw["vocab_size"] == 5
@@ -104,7 +106,7 @@ with tempfile.TemporaryDirectory() as tmp:
           f"evaluate header must show checkpoint values:\n{out_text}")
     check("greedy" in out_text and "sampled" in out_text,
           "evaluate must report greedy and sampled side by side")
-    check(out_text.count("ablation gap:") == 2 and out_text.count("ablation gap (shuffle):") == 2,
+    check(out_text.count("ablation gap:") == 6 and out_text.count("ablation gap (shuffle):") == 2,
           "ablation gap single number in both modes")
     check("usage-weighted purity (relative):" in out_text and "mutual information" in out_text,
           "weighted purity must be reported")
