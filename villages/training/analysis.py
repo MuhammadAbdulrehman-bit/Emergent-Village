@@ -125,3 +125,27 @@ def shuffled_mi(pairs, rng):
     order = rng.permutation(len(meanings))
     shuffled = [(pairs[i][0], meanings[order[i]]) for i in range(len(pairs))]
     return mutual_information(shuffled)[0]
+
+
+def message_entropy_bits(log):
+    """Entropy of the message distribution, bits; distinct count too."""
+    counts = Counter(entry[0] for entry in log)
+    return _entropy_bits(counts.values()), len(counts)
+
+
+def purity_lift(table):
+    """Usage-weighted purity as lift over majority-class baseline.
+
+    Baseline = fraction of all uses belonging to the single most common
+    meaning overall (what always guessing that meaning would score).
+    Returns (weighted_purity, baseline, lift_ratio).
+    """
+    total = sum(sum(c.values()) for c in table.values())
+    if not total:
+        return 0.0, 0.0, 0.0
+    overall = Counter()
+    for counts in table.values():
+        overall.update(counts)
+    baseline = overall.most_common(1)[0][1] / total
+    wp = weighted_purity(table)
+    return wp, baseline, (wp / baseline if baseline else 0.0)

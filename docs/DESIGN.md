@@ -106,3 +106,41 @@ visible in both observations. Trading remains a hook only.
 `villages/training/analysis.py` + `evaluate.py`: token-meaning table from a
 (message, task, zone) log, message purity, and the scrambled-message
 ablation as the causal test that the code carries information.
+
+## Training aids (all off by default; default reward/evaluation unchanged)
+
+These are experiments, not design-rule changes. The environment reward,
+hard rules above, and evaluation reward never change; aids only affect
+training, and each is stored in checkpoint meta and printed by
+evaluate.py.
+
+- `--shaping-coef C` (default 0): potential-based distance shaping added
+  to the training reward only, F = gamma*Phi(s') - Phi(s) with
+  Phi = -Chebyshev distance from worker to its own resource, coefficient
+  annealed linearly to 0 by the end of the run. True reward and shaping
+  reward are logged separately.
+- `--channel gumbel` (default `rl`): during training the observer's
+  tokens go through Gumbel-softmax with a straight-through estimator, so
+  the worker's PPO loss backpropagates into the observer. At evaluation
+  and in the viewer the message is the hard argmax or a sampled token,
+  exactly as in the RL channel. The environment still only ever sees
+  plain integer tokens.
+- `--message-pathway`: worker architecture variant with a dedicated
+  message embedding layer concatenated after the patch CNN, plus a
+  steps-since-last-message input. Implied by `--channel gumbel`.
+  Checkpoints record it; evaluate/viewer rebuild the same architecture.
+- `--no-message`: zeroes the worker's message embedding (control
+  baseline: how well can the worker do with no language at all?).
+
+## Language metrics
+
+evaluate.py reports, per mode (greedy/sampled), restricted to steps
+where the worker is at least 3 tiles from its resource (outside its
+5x5 view): token table, purity against zone and relative
+direction/distance with lift over the majority-class baseline, distinct
+messages used, message entropy (bits), mutual information
+message<->relative direction with maximum possible, shuffled control
+and chance-corrected value (raw minus control), listener KL between
+worker action distributions under true vs shuffled messages (also
+logged during training), and uniform-scramble + shuffle-control
+ablation gaps.

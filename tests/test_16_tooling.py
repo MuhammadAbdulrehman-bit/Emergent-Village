@@ -73,8 +73,8 @@ with tempfile.TemporaryDirectory() as tmp:
     calls = []
     fake_totals = {v: {"reward": -1.0, "stock": 10, "walls": 1,
                        "enclosed": 0} for v in range(c.N_VILLAGES)}
-    fake_log = ([((1, 2, 3), c.TASKS[0], 4, 'E far')] * 30
-                + [((0, 0, 0), c.TASKS[0], 7, 'W far')] * 10)
+    fake_log = ([((1, 2, 3), c.TASKS[0], 4, 'E far', 5)] * 30
+                + [((0, 0, 0), c.TASKS[0], 7, 'W far', 6)] * 10)
     def fake_run(observer, worker, episodes, seed, **kw):
         calls.append((episodes, kw))
         return fake_totals, fake_log
@@ -124,7 +124,8 @@ with tempfile.TemporaryDirectory() as tmp:
         rows = list(csv.DictReader(f))
     check(rows and list(rows[0]) == ["step", "reward", "stock", "walls",
                                      "enclosed", "observer_entropy",
-                                     "worker_entropy"],
+                                     "worker_entropy", "shaping_reward",
+                                     "listener_kl"],
           f"log-csv columns wrong: {rows[:1]}")
     meta = load_checkpoint_meta(os.path.join(tmp, "ckpt", "final.pt"))
     check(meta.get("msg_len") == 3 and meta.get("vocab_size") == 5,

@@ -16,6 +16,7 @@ import torch
 
 import config
 from villages.training.checkpoints import (checkpoint_files, load_checkpoint,
+                                           load_checkpoint_meta,
                                            save_checkpoint)
 from villages.training.ppo import Trainer
 
@@ -51,6 +52,19 @@ def main():
     parser.add_argument("--log-csv", default=None,
                         help="also write one CSV row per log line to "
                              "this path")
+    parser.add_argument("--shaping-coef", type=float, default=0.0,
+                        help="potential-based distance shaping, annealed "
+                             "to 0 by end of run (default off)")
+    parser.add_argument("--channel", choices=("rl", "gumbel"),
+                        default="rl",
+                        help="gumbel = Gumbel-softmax straight-through "
+                             "message, worker loss trains observer")
+    parser.add_argument("--gumbel-tau", type=float, default=1.0)
+    parser.add_argument("--message-pathway", action="store_true",
+                        help="dedicated message embedding after CNN + "
+                             "steps-since-message input")
+    parser.add_argument("--no-message", action="store_true",
+                        help="zero the worker message input (control)")
     parser.add_argument("--device", default="auto")
     parser.add_argument("--out", default="checkpoints")
     parser.add_argument("--resume", default=None)
@@ -60,12 +74,22 @@ def main():
         if args.device == "auto" else args.device
     print(f"device: {device}"
           + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else ""))
+    resume_meta = load_checkpoint_meta(args.resume) if args.resume else {}
     trainer = Trainer(device=device, n_envs=args.envs,
                       rollout_steps=args.rollout, lr=args.lr, seed=args.seed,
                       entropy_coef=args.entropy_coef, stage=args.stage,
                       spawn_min=args.spawn_min, spawn_max=args.spawn_max,
                       entropy_coef_obs=args.entropy_coef_obs,
-                      msg_len=args.msg_len, vocab_size=args.vocab_size)
+                      msg_len=args.msg_len or resume_meta.get("msg_len"),
+                      vocab_size=args.vocab_size or resume_meta.get("vocab_size"),
+                      shaping_coef=args.shaping_coef,
+                      channel=args.channel if args.channel != "rl"
+                      else resume_meta.get("channel", "rl"),
+                      gumbel_tau=args.gumbel_tau,
+                      message_pathway=args.message_pathway
+                      or bool(resume_meta.get("message_pathway")),
+                      no_message=args.no_message
+                      or bool(resume_meta.get("no_message")))
     if args.resume:
         step = load_checkpoint(args.resume, trainer.observer, trainer.worker,
                                trainer.observer_opt, trainer.worker_opt,
@@ -75,7 +99,10 @@ def main():
 
     files = checkpoint_files(args.out)
     meta = {"msg_len": trainer.msg_len, "vocab_size": trainer.vocab_size,
-            "spawn_min": args.spawn_min, "spawn_max": args.spawn_max}
+            "spawn_min": args.spawn_min, "spawn_max": args.spawn_max,
+            "shaping_coef": args.shaping_coef, "channel": trainer.channel,
+            "message_pathway": trainer.message_pathway,
+            "no_message": trainer.no_message}
     save_checkpoint(files["start"], trainer.observer, trainer.worker,
                     trainer.observer_opt, trainer.worker_opt,
                     trainer.global_step, meta=meta)
@@ -88,7 +115,7 @@ def main():
         writer.writerow(["step", "episodes", "mean_reward", "mean_stock",
                          "mean_walls", "mean_enclosed", "observer_loss",
                          "worker_loss", "observer_entropy", "worker_entropy",
-                         "steps_per_sec"])
+                         "steps_per_sec", "shaping_reward", "listener_kl"])
 
     extra_writer = None
     extra_file = None
@@ -99,8 +126,10 @@ def main():
         extra_writer = csv.writer(extra_file)
         extra_writer.writerow(["step", "reward", "stock", "walls",
                                "enclosed", "observer_entropy",
-                               "worker_entropy"])
+                               "worker_entropy", "shaping_reward",
+                               "listener_kl"])
     target = trainer.global_step + args.steps
+    trainer.total_steps_target = target
     mid_saved = False
     start_time = time.time()
     start_step = trainer.global_step
@@ -119,21 +148,28 @@ def main():
                   f"loss o/w {result['observer']['loss']:.3f}/"
                   f"{result['worker']['loss']:.3f}  "
                   f"entropy o/w {result['observer']['entropy']:.3f}/"
-                  f"{result['worker']['entropy']:.3f}  {sps:.0f} steps/s",
+                  f"{result['worker']['entropy']:.3f}  "
+                  f"shaping {mean.get('shaping', 0.0):.2f} "
+                  f"(coef {result['shaping_coef']:.3f})  "
+                  f"listener-KL {result['listener_kl']:.3f}  "
+                  f"{sps:.0f} steps/s",
                   flush=True)
             writer.writerow([trainer.global_step, len(stats), mean["reward"],
                              mean["stock"], mean["walls"], mean["enclosed"],
                              result["observer"]["loss"],
                              result["worker"]["loss"],
                              result["observer"]["entropy"],
-                             result["worker"]["entropy"], round(sps)])
+                             result["worker"]["entropy"], round(sps),
+                             mean.get("shaping", 0.0),
+                             result["listener_kl"]])
             log_file.flush()
             if extra_writer is not None:
                 extra_writer.writerow(
                     [trainer.global_step, mean["reward"], mean["stock"],
                      mean["walls"], mean["enclosed"],
                      result["observer"]["entropy"],
-                     result["worker"]["entropy"]])
+                     result["worker"]["entropy"],
+                     mean.get("shaping", 0.0), result["listener_kl"]])
                 extra_file.flush()
         if not mid_saved and trainer.global_step >= start_step + args.steps // 2:
             save_checkpoint(files["mid"], trainer.observer, trainer.worker,

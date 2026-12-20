@@ -128,7 +128,9 @@ class VillagesEnv:
                 obs[agent.id] = ag.worker_observation(
                     self.grid, self.resources, self.agents, agent,
                     self.channels[agent.village].last_message,
-                    wolves=self.wolves)
+                    wolves=self.wolves,
+                    steps_since_message=self.channels[agent.village]
+                    .steps_since_last(self.step_count))
         return obs
 
     def _zero_rewards(self):

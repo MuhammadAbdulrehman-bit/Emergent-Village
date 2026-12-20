@@ -37,7 +37,7 @@ o, w = ObserverPolicy(), WorkerPolicy()
 o.eval(); w.eval()
 totals, log = ev.run_episodes(o, w, 2, 1000, sample=True,
                               spawn_min=5, spawn_max=10)
-check(log and len(log[0]) == 4 and " " in log[0][3],
+check(log and len(log[0]) == 5 and " " in log[0][3],
       f"log must carry relative labels: {log[:1]}")
 pool = [entry[0] for entry in log]
 totals2, _ = ev.run_episodes(o, w, 2, 1000, sample=True,

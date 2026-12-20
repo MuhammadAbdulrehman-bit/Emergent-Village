@@ -96,7 +96,8 @@ def observer_observation(grid, resources, agents, village, last_message, step, w
     }
 
 
-def worker_observation(grid, resources, agents, agent, message, wolves=()):
+def worker_observation(grid, resources, agents, agent, message, wolves=(),
+                       steps_since_message=0):
     """Local patch, own normalised coordinates, latest message, stock.
 
     Patch channels: own walls, other village's walls, resource stock
@@ -136,6 +137,9 @@ def worker_observation(grid, resources, agents, agent, message, wolves=()):
         "position": np.array([agent.x / (config.GRID_W - 1),
                               agent.y / (config.GRID_H - 1)], dtype=np.float32),
         "message": np.asarray(message, dtype=np.int64),
+        "steps_since_message": np.array(
+            [min(steps_since_message, config.MESSAGE_INTERVAL)
+             / config.MESSAGE_INTERVAL], dtype=np.float32),
         "village_stock": np.array(
             [resources.village_stock[agent.village] / config.RESOURCE_STOCK],
             dtype=np.float32),

@@ -41,6 +41,11 @@ class MessageChannel:
         self.last_message = np.zeros(self.msg_len, dtype=np.int64)
         self._last_sent_step = None
 
+    def steps_since_last(self, step):
+        if self._last_sent_step is None:
+            return config.MESSAGE_INTERVAL
+        return step - self._last_sent_step
+
     def can_send(self, step):
         return (self._last_sent_step is None
                 or step - self._last_sent_step >= config.MESSAGE_INTERVAL)
