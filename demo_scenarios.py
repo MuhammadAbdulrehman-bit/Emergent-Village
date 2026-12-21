@@ -39,7 +39,7 @@ def scenario_command(index: int) -> list[str]:
         "--checkpoint", CHECKPOINT,
         "--oracle-codebook-seed", str(CODEBOOK_SEED),
         "--sampled",
-        "--seed", str(seed),
+        "--seed", str(seed), "--demo-walls",
     ]
 
 

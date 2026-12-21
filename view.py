@@ -267,12 +267,14 @@ class EmergentBackend(Backend):
 
     def __init__(self, ckpt_dir="checkpoints", wolves=False, vocab=8,
                  checkpoint=None, spawn_min=None, spawn_max=None,
-                 oracle_codebook_seed=None):
+                 oracle_codebook_seed=None, demo_walls=False):
         import os
         self.ckpt_dir = ckpt_dir
         self.wolves_enabled = wolves
         self.spawn_min, self.spawn_max = spawn_min, spawn_max
         self.oracle_codebook_seed = oracle_codebook_seed
+        self.demo_walls = demo_walls
+        self._planners = None
         self._paths = {}
         if os.path.isdir(ckpt_dir):
             for root, _dirs, files in os.walk(ckpt_dir):
@@ -379,6 +381,13 @@ class EmergentBackend(Backend):
             self.load_checkpoint(self.ckpt)
         self.env = self._make_env()
         self.obs = self.env.reset(seed=seed)
+        if self.demo_walls:
+            from villages.training.demo_walls import DemoWallPlanner
+            self._planners = [DemoWallPlanner(self.env, v, seed)
+                              for v in range(2)]
+            print("[view] SCRIPTED DEMO STAGING: wall placement is "
+                  "scripted (random ring blocks, 4x4 interior), "
+                  "not learned behaviour")
         self._reward = [0.0, 0.0]
         self._sent = False
         self._gen = torch.Generator().manual_seed(seed)
@@ -440,6 +449,9 @@ class EmergentBackend(Backend):
             wactions = _pick(wlogits, not greedy, self._gen).numpy()
         for v in range(2):
             actions[f"v{v}_worker"] = int(wactions[v])
+        if self.demo_walls and self._planners:
+            for v in range(2):
+                actions[f"v{v}_worker"] = self._planners[v].action(env)
         self.obs, rewards, done, info = env.step(actions)
         for v in range(2):
             self._reward[v] += rewards[f"v{v}_worker"]
@@ -1486,6 +1498,9 @@ def main():
                     help="real = trained policies (default); demo = synthetic")
     ap.add_argument("--ckpt-dir", default="checkpoints")
     ap.add_argument("--checkpoint", default=None, help="explicit .pt path (real backend)")
+    ap.add_argument("--demo-walls", action="store_true",
+                    help="scripted demo staging: gradual random ring "
+                         "blocks around a 4x4 interior (not learned)")
     ap.add_argument("--oracle-codebook-seed", type=int, default=None,
                     help="DESIGNED PROTOCOL scripted observer seed")
     ap.add_argument("--spawn-min", type=int, default=None, help="worker spawn distance (full training: 5..10)")
@@ -1509,7 +1524,8 @@ def main():
         be = EmergentBackend(args.ckpt_dir, wolves=args.wolves, vocab=args.vocab,
                              checkpoint=args.checkpoint,
                              spawn_min=args.spawn_min, spawn_max=args.spawn_max,
-                             oracle_codebook_seed=args.oracle_codebook_seed)
+                             oracle_codebook_seed=args.oracle_codebook_seed,
+                             demo_walls=args.demo_walls)
     else:
         be = DemoBackend(vocab=args.vocab, wolves=args.wolves)
     print(f"[view] mode={'sampled' if args.sampled else 'greedy'} "
