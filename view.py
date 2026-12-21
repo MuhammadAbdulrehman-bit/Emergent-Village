@@ -145,19 +145,44 @@ def dashed_line(surf, color, a, b, dash=5, gap=4, width=1):
         p += dash + gap
 
 
-def draw_person(surf, cx, cy, s, col, ring=True):
-    """Little villager. s = size of one tile in px."""
+def draw_person(surf, cx, cy, s, col, ring=True, walk=0.0):
+    """Little human villager: head/hair, torso, swinging arms, legs."""
     if ring:
-        pygame.draw.circle(surf, shade(col, .55), (cx, cy + s * .05), s * .47)
-        pygame.draw.circle(surf, col, (cx, cy + s * .05), s * .47, max(2, int(s * .09)))
-    body = pygame.Rect(0, 0, s * .36, s * .34)
-    body.center = (cx, cy + s * .14)
+        pygame.draw.circle(surf, shade(col, .55), (cx, cy + s * .08), s * .48)
+        pygame.draw.circle(surf, col, (cx, cy + s * .08), s * .48,
+                           max(2, int(s * .09)))
+    skin = (255, 224, 189)
+    swing = math.sin(walk) * s * .08
+    # legs
+    for side in (-1, 1):
+        pygame.draw.line(surf, (52, 58, 84),
+                         (cx + side * s * .08, cy + s * .22),
+                         (cx + side * s * .10 + (swing if side < 0 else -swing),
+                          cy + s * .46), max(2, int(s * .11)))
+    # torso (village-colour shirt)
+    body = pygame.Rect(0, 0, s * .38, s * .36)
+    body.center = (cx, cy + s * .08)
     pygame.draw.rect(surf, col, body, border_radius=int(s * .1))
-    pygame.draw.rect(surf, (255, 255, 255), body, 1, border_radius=int(s * .1))
-    hc = (cx, cy - s * .12)
-    pygame.draw.circle(surf, (255, 224, 189), hc, s * .17)
-    pygame.draw.circle(surf, shade(col, .6), hc, s * .17, 1)
-    pygame.draw.circle(surf, shade(col, .75), hc, s * .18, 0, True, True, False, False)
+    pygame.draw.rect(surf, (255, 255, 255), body, 1,
+                     border_radius=int(s * .1))
+    # arms
+    for side in (-1, 1):
+        pygame.draw.line(surf, skin,
+                         (cx + side * s * .19, cy - s * .02),
+                         (cx + side * s * .30,
+                          cy + s * .20 + (swing if side > 0 else -swing)),
+                         max(2, int(s * .09)))
+    # head, hair, eyes
+    hc = (cx, cy - s * .24)
+    pygame.draw.circle(surf, skin, hc, s * .18)
+    pygame.draw.circle(surf, shade(col, .6), hc, s * .18, 1)
+    pygame.draw.arc(surf, (70, 48, 32),
+                    (cx - s * .18, cy - s * .44, s * .36, s * .34),
+                    0.15 * math.pi, 0.85 * math.pi, max(2, int(s * .10)))
+    for side in (-1, 1):
+        pygame.draw.circle(surf, (30, 30, 36),
+                           (cx + side * s * .065, cy - s * .24),
+                           max(1, int(s * .025)))
 
 
 def draw_eye(surf, cx, cy, w, col, openness=1.0, glow=0.0, dim=False):
@@ -275,6 +300,7 @@ class EmergentBackend(Backend):
         self.oracle_codebook_seed = oracle_codebook_seed
         self.demo_walls = demo_walls
         self._planners = None
+        self._wolf_pack = None
         self._paths = {}
         if os.path.isdir(ckpt_dir):
             for root, _dirs, files in os.walk(ckpt_dir):
@@ -385,6 +411,8 @@ class EmergentBackend(Backend):
             from villages.training.demo_walls import DemoWallPlanner
             self._planners = [DemoWallPlanner(self.env, v, seed)
                               for v in range(2)]
+            from villages.training.demo_walls import DemoWolfPack
+            self._wolf_pack = DemoWolfPack(seed)
             print("[view] SCRIPTED DEMO STAGING: wall placement is "
                   "scripted (random ring blocks, 4x4 interior), "
                   "not learned behaviour")
@@ -450,9 +478,20 @@ class EmergentBackend(Backend):
         for v in range(2):
             actions[f"v{v}_worker"] = int(wactions[v])
         if self.demo_walls and self._planners:
+            wolves = self._wolf_pack.positions() if self._wolf_pack else ()
             for v in range(2):
-                actions[f"v{v}_worker"] = self._planners[v].action(env)
+                actions[f"v{v}_worker"] = self._planners[v].action(
+                    env, wolves)
         self.obs, rewards, done, info = env.step(actions)
+        events = []
+        if self.demo_walls and self._wolf_pack:
+            for v in self._wolf_pack.advance(env):
+                self._planners[v].been_hit = True
+                self._planners[v].stun = 6
+                from evaluate import _worker_pos
+                events.append(("caught", v, tuple(_worker_pos(env, v))))
+                print(f"[view] wolf hit village {v} worker; "
+                      "it will dodge from now on")
         for v in range(2):
             self._reward[v] += rewards[f"v{v}_worker"]
         if done:
@@ -463,7 +502,7 @@ class EmergentBackend(Backend):
                       f"walls {info['wall_count'][v]} "
                       f"enclosed {info['enclosed_count'][v]}",
                       flush=True)
-        return self._snap([]), done
+        return self._snap(events), done
 
     def token_table(self):
         """{village: {first_token: (relative-direction meaning, purity)}}
@@ -504,6 +543,8 @@ class EmergentBackend(Backend):
                 sent_now=self._sent,
                 reward_total=self._reward[v]))
         wolves = [tuple(w.position) for w in getattr(env, "wolves", [])]
+        if getattr(self, "_wolf_pack", None):
+            wolves = self._wolf_pack.positions()
         return Snapshot(env.step_count, self.ep_len, villages, wolves,
                         events)
 
@@ -1113,17 +1154,38 @@ class App:
             g = pygame.Surface((ts * 2, ts * 2), pygame.SRCALPHA)
             pygame.draw.circle(g, (255, 40, 40, int(50 + 50 * pulse)), (ts, ts), ts * (.7 + .1 * pulse))
             m.blit(g, (cx - ts, cy - ts))
-            pts = [(cx, cy - ts * .42), (cx + ts * .36, cy + ts * .3), (cx, cy + ts * .12), (cx - ts * .36, cy + ts * .3)]
-            pygame.draw.polygon(m, (214, 36, 40), pts)
-            pygame.draw.polygon(m, (255, 200, 200), pts, 2)
-            for ex in (-.1, .1):
-                pygame.draw.circle(m, (255, 230, 80), (cx + ts * ex, cy + ts * .02), max(1.5, ts * .05))
+            # wolf: grey body facing left, head/ears/snout, tail, legs
+            grey, dark = (128, 134, 146), (82, 88, 102)
+            pygame.draw.ellipse(m, grey, (cx - ts * .34, cy - ts * .16,
+                                          ts * .68, ts * .34))
+            pygame.draw.circle(m, grey, (cx - ts * .38, cy - ts * .14),
+                               ts * .17)
+            pygame.draw.polygon(m, dark, [(cx - ts * .52, cy - ts * .26),
+                                          (cx - ts * .44, cy - ts * .44),
+                                          (cx - ts * .34, cy - ts * .28)])
+            pygame.draw.polygon(m, dark, [(cx - ts * .34, cy - ts * .28),
+                                          (cx - ts * .24, cy - ts * .44),
+                                          (cx - ts * .18, cy - ts * .26)])
+            pygame.draw.polygon(m, grey, [(cx - ts * .62, cy - ts * .06),
+                                          (cx - ts * .40, cy - ts * .16),
+                                          (cx - ts * .40, cy + ts * .02)])
+            pygame.draw.circle(m, (20, 20, 24), (cx - ts * .62, cy - ts * .06),
+                               max(1.5, ts * .045))
+            pygame.draw.circle(m, (255, 60, 50), (cx - ts * .42, cy - ts * .18),
+                               max(1.5, ts * .05))
+            pygame.draw.line(m, dark, (cx + ts * .32, cy - ts * .10),
+                             (cx + ts * .52, cy - ts * .30),
+                             max(2, int(ts * .10)))
+            for lx in (-.24, -.08, .14, .28):
+                pygame.draw.line(m, dark, (cx + ts * lx, cy + ts * .14),
+                                 (cx + ts * lx, cy + ts * .34),
+                                 max(2, int(ts * .08)))
 
         for v, vs in enumerate(snap.villages):                        # workers
             cx, cy = self.px(wpos[v])
             cy += math.sin(self.t * 5 + v * 2) * 1.0
             m.blit(self.shadow, (cx - ts / 2, cy - ts / 2))
-            draw_person(m, cx, cy, ts * 1.3, VILLAGE_COLORS[v])
+            draw_person(m, cx, cy, ts * 1.3, VILLAGE_COLORS[v], walk=self.t * 9 + v * 2)
             if vs.carrying is not None and vs.carry_max:                # inventory pips
                 for k in range(vs.carry_max):
                     pc = (205, 150, 80) if k < vs.carrying else (60, 60, 60)

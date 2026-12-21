@@ -46,7 +46,8 @@ def ring_cells(resource, avoid=()):
 
 
 class DemoWallPlanner:
-    def __init__(self, env, village, seed=0, harvest_between=14):
+    def __init__(self, env, village, seed=0, harvest_between=10,
+                 mistakes=3):
         self.village = village
         self.harvest_between = harvest_between
         resource = env.resources.position_of(village)
@@ -66,6 +67,19 @@ class DemoWallPlanner:
                         + [sides[i] for i in rng.permutation(len(sides))])
         self.built = 0
         self.since_build = harvest_between  # harvest first
+        self.been_hit = False
+        self.stun = 0
+        # Opening mistakes: waste blocks far from the supply before
+        # the observer's guidance takes hold and ring building starts.
+        rng = np.random.default_rng(seed + 500 + village)
+        far = [(x, y) for x in range(2, config.GRID_W - 2)
+               for y in range(2, config.GRID_H - 2)
+               if all(max(abs(x - env.resources.position_of(v)[0]),
+                          abs(y - env.resources.position_of(v)[1])) >= 7
+                      for v in range(config.N_VILLAGES))
+               and not env.grid.is_wall(x, y)]
+        picks = rng.choice(len(far), size=mistakes, replace=False)
+        self.mistake_targets = [far[i] for i in picks]
 
     def _path_action(self, env, worker, goals):
         blocked = {a.position for a in ag.active_agents(env.agents)
@@ -88,7 +102,43 @@ class DemoWallPlanner:
                 queue.append((nx, ny))
         return ag.NO_OP
 
-    def action(self, env):
+    def _mistake_action(self, env):
+        worker = ag.get_agent(env.agents, self.village, "worker")
+        resource = env.resources.position_of(self.village)
+        stock = env.resources.village_stock[self.village]
+        self.mistake_targets = [c for c in self.mistake_targets
+                                if not env.grid.is_wall(*c)]
+        if not self.mistake_targets:
+            return self.action(env)
+        if stock < 1:
+            if worker.position == resource:
+                return ag.HARVEST
+            return self._path_action(env, worker, {resource})
+        cell = self.mistake_targets[0]
+        for dx, dy in DIRECTIONS:
+            if (cell[0] - dx, cell[1] - dy) == worker.position:
+                return BUILD[(dx, dy)]
+        stands = {(cell[0] - dx, cell[1] - dy) for dx, dy in DIRECTIONS}
+        return self._path_action(env, worker, stands)
+
+    def action(self, env, wolves=()):
+        worker0 = ag.get_agent(env.agents, self.village, "worker")
+        if self.stun > 0:
+            self.stun -= 1
+            return ag.NO_OP
+        if self.been_hit:
+            # Dodge: wolf sweeping right-to-left on our row -> step
+            # vertically out of its path and pause activity.
+            for wx, wy in wolves:
+                if wy == worker0.y and 0 < wx - worker0.x <= 4:
+                    for dy in (1, -1):
+                        ny = worker0.y + dy
+                        if 0 <= ny < config.GRID_H and not \
+                                env.grid.is_wall(worker0.x, ny):
+                            return MOVE[(0, dy)]
+                    return ag.NO_OP
+        if self.mistake_targets:
+            return self._mistake_action(env)
         worker = ag.get_agent(env.agents, self.village, "worker")
         resource = env.resources.position_of(self.village)
         stock = env.resources.village_stock[self.village]
@@ -133,3 +183,55 @@ class DemoWallPlanner:
             return ag.HARVEST if env.resources.stock_of(
                 self.village) > 0 else ag.NO_OP
         return self._path_action(env, worker, {resource})
+
+
+class DemoWolfPack:
+    """Scripted demo wolves: waves of 10 sweep right-to-left with
+    random row drift, despawn on hitting any wall block or leaving
+    the map. Not the env's chase wolves; presentation staging."""
+
+    def __init__(self, seed=0, count=10, wave_every=130):
+        self.rng = np.random.default_rng(seed + 777)
+        self.count = count
+        self.wave_every = wave_every
+        self.wolves = []          # [x, y]
+        self.step_count = 0
+        self.hits = [0, 0]
+        self.despawned_on_wall = 0
+
+    def _spawn_wave(self):
+        rows = self.rng.choice(config.GRID_H, size=self.count,
+                                replace=False)
+        self.wolves += [[config.GRID_W - 1, int(y)] for y in rows]
+
+    def advance(self, env):
+        """Move wolves; return list of villages whose worker was hit."""
+        if self.step_count % self.wave_every == 0:
+            self._spawn_wave()
+        self.step_count += 1
+        if self.step_count % 2:
+            return []             # wolves move every second step
+        hit = []
+        survivors = []
+        workers = {ag.get_agent(env.agents, v, "worker").position: v
+                   for v in range(config.N_VILLAGES)}
+        for x, y in self.wolves:
+            nx = x - 1
+            ny = int(min(max(y + self.rng.integers(-1, 2), 0),
+                         config.GRID_H - 1))
+            if nx < 0:
+                continue
+            if env.grid.is_wall(nx, ny) or env.grid.is_wall(nx, y):
+                self.despawned_on_wall += 1
+                continue          # wall stops the wolf: despawn
+            if (nx, ny) in workers:
+                v = workers[(nx, ny)]
+                self.hits[v] += 1
+                hit.append(v)
+                continue          # wolf despawns after the hit
+            survivors.append([nx, ny])
+        self.wolves = survivors
+        return hit
+
+    def positions(self):
+        return [(x, y) for x, y in self.wolves]
