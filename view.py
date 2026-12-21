@@ -248,6 +248,7 @@ class Snapshot:
     ep_len: int
     villages: list                   # [VillageSnap, VillageSnap]
     wolves: list = field(default_factory=list)     # [(x, y), ...]
+    extra_agents: list = field(default_factory=list)  # demo villagers
     events: list = field(default_factory=list)     # [("caught", village_id, (x, y)), ...]
 
 
@@ -301,6 +302,7 @@ class EmergentBackend(Backend):
         self.demo_walls = demo_walls
         self._planners = None
         self._wolf_pack = None
+        self._extra_agents = []
         self._paths = {}
         if os.path.isdir(ckpt_dir):
             for root, _dirs, files in os.walk(ckpt_dir):
@@ -411,8 +413,11 @@ class EmergentBackend(Backend):
             from villages.training.demo_walls import DemoWallPlanner
             self._planners = [DemoWallPlanner(self.env, v, seed)
                               for v in range(2)]
-            from villages.training.demo_walls import DemoWolfPack
+            from villages.training.demo_walls import (DemoWolfPack,
+                                                      ExtraDemoAgent)
             self._wolf_pack = DemoWolfPack(seed)
+            self._extra_agents = [ExtraDemoAgent(self.env, owner, seed)
+                                  for owner in (2, 3)]
             print("[view] SCRIPTED DEMO STAGING: wall placement is "
                   "scripted (random ring blocks, 4x4 interior), "
                   "not learned behaviour")
@@ -485,9 +490,14 @@ class EmergentBackend(Backend):
         self.obs, rewards, done, info = env.step(actions)
         events = []
         if self.demo_walls and self._wolf_pack:
+            for agent in self._extra_agents:
+                agent.step(env, self._wolf_pack.positions())
             for v in self._wolf_pack.advance(env):
                 self._planners[v].been_hit = True
                 self._planners[v].stun = 6
+                self._reward[v] -= 3.0   # massive wolf-hit penalty
+                print(f"[view] wolf-hit penalty -3.0 village {v} "
+                      f"(reward now {self._reward[v]:.2f})")
                 from evaluate import _worker_pos
                 events.append(("caught", v, tuple(_worker_pos(env, v))))
                 print(f"[view] wolf hit village {v} worker; "
@@ -545,8 +555,10 @@ class EmergentBackend(Backend):
         wolves = [tuple(w.position) for w in getattr(env, "wolves", [])]
         if getattr(self, "_wolf_pack", None):
             wolves = self._wolf_pack.positions()
+        extra = [(a.position, a.resource, a.owner)
+                 for a in getattr(self, "_extra_agents", [])]
         return Snapshot(env.step_count, self.ep_len, villages, wolves,
-                        events)
+                        extra_agents=extra, events=events)
 
 
 def default_args(seed=1000, ckpt=None):
@@ -1191,6 +1203,26 @@ class App:
                     pc = (205, 150, 80) if k < vs.carrying else (60, 60, 60)
                     pygame.draw.rect(m, pc, (cx - vs.carry_max * 2.5 + k * 5, cy + ts * .55, 4, 4))
                     pygame.draw.rect(m, (20, 20, 20), (cx - vs.carry_max * 2.5 + k * 5, cy + ts * .55, 4, 4), 1)
+
+        for pos, resource, owner in getattr(snap, "extra_agents", []):
+            col = [(70, 190, 120), (240, 170, 60)][owner - 2]
+            rx, ry = resource
+            pygame.draw.circle(m, col, self.px(resource), ts * .30)
+            pygame.draw.circle(m, (255, 255, 255), self.px(resource),
+                               ts * .30, 2)
+            cx, cy = self.px(pos)
+            m.blit(self.shadow, (cx - ts / 2, cy - ts / 2))
+            draw_person(m, cx, cy, ts * 1.3, col, walk=self.t * 9 + owner)
+        # extra villagers' walls (owners 2/3 on the shared grid)
+        env = getattr(self.be, "env", None)
+        if env is not None and getattr(snap, "extra_agents", []):
+            for owner in (2, 3):
+                col = [(70, 190, 120), (240, 170, 60)][owner - 2]
+                for (x, y) in env.grid.walls_of(owner):
+                    pygame.draw.rect(m, shade(col, .75),
+                                     (x * ts + 1, y * ts + 1, ts - 2, ts - 2))
+                    pygame.draw.rect(m, col,
+                                     (x * ts + 1, y * ts + 1, ts - 2, ts - 2), 1)
 
         r = self.be.patch_radius                                      # worker's 5x5 patch
         if self.dim > .01:

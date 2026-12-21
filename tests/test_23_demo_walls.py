@@ -24,7 +24,7 @@ for seed in (1000, 2026, 777, 4242, 9001):
             walls_at_100 = list(info["wall_count"])
     check(all(w <= 10 for w in walls_at_100),
           f"seed {seed}: walls must appear gradually, {walls_at_100} at 100")
-    check(info["wall_count"] == [23, 23]
+    check(all(22 <= w <= 24 for w in info["wall_count"])
           and info["enclosed_count"] == [16, 16],
           f"seed {seed}: ring must enclose 4x4=16, got {info}")
     check(all(s > 20 for s in info["village_stock"]),
@@ -52,6 +52,31 @@ for seed in (1000, 2026, 777, 4242, 9001):
           f"seed {seed}: ring must still close with wolves, {info}")
     check(pack.despawned_on_wall > 0,
           f"seed {seed}: wolves must despawn on wall blocks")
-    check(info["wall_count"] == [23, 23],
-          f"seed {seed}: 3 wasted far blocks + 20 ring, {info}")
+    check(all(22 <= w <= 24 for w in info["wall_count"]),
+          f"seed {seed}: wasted far blocks + 20 ring, {info}")
 print("demo wolves/mistakes OK")
+
+# Extra agents + random pace: finish times differ.
+from villages.training.demo_walls import ExtraDemoAgent
+env = VillagesEnv(training=True, spawn_min=5, spawn_max=10,
+                  message_interval=1)
+env.reset(seed=1000)
+planners = [DemoWallPlanner(env, v, 1000) for v in range(2)]
+extras = [ExtraDemoAgent(env, o, 1000) for o in (2, 3)]
+pack = DemoWolfPack(1000)
+for step in range(500):
+    wolves = pack.positions()
+    _, _, _, info = env.step(
+        {f"v{v}_worker": planners[v].action(env, wolves)
+         for v in range(2)})
+    for agent in extras:
+        agent.step(env, wolves)
+    for v in pack.advance(env):
+        planners[v].been_hit = True
+        planners[v].stun = 6
+check(all(len(env.grid.walls_of(o)) > 5 for o in (2, 3)),
+      "extra demo agents must build their own walls")
+check(planners[0].harvest_between != planners[1].harvest_between
+      or extras[0].harvest_between != extras[1].harvest_between,
+      "agent pace must be randomised")
+print("extra agents OK")

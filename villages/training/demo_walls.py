@@ -46,10 +46,13 @@ def ring_cells(resource, avoid=()):
 
 
 class DemoWallPlanner:
-    def __init__(self, env, village, seed=0, harvest_between=10,
-                 mistakes=3):
+    def __init__(self, env, village, seed=0, harvest_between=None,
+                 mistakes=None):
         self.village = village
-        self.harvest_between = harvest_between
+        pace_rng = np.random.default_rng(seed + 300 + village)
+        self.harvest_between = harvest_between or int(
+            pace_rng.integers(6, 14))
+        mistakes = mistakes or int(pace_rng.integers(2, 5))
         resource = env.resources.position_of(village)
         avoid = [a.position for a in ag.active_agents(env.agents)
                  if a.role != "worker" or a.village != village]
@@ -66,7 +69,7 @@ class DemoWallPlanner:
         self.targets = ([corners[i] for i in rng.permutation(4)]
                         + [sides[i] for i in rng.permutation(len(sides))])
         self.built = 0
-        self.since_build = harvest_between  # harvest first
+        self.since_build = self.harvest_between  # harvest first
         self.been_hit = False
         self.stun = 0
         # Opening mistakes: waste blocks far from the supply before
@@ -235,3 +238,117 @@ class DemoWolfPack:
 
     def positions(self):
         return [(x, y) for x, y in self.wolves]
+
+
+class ExtraDemoAgent:
+    """Extra scripted demo villager (visual only, villages 2/3).
+
+    Own resource spot and ring, random pace/mistakes/start delay so
+    agents finish at different times. Walls go on the shared grid
+    under owner 2/3; stock/reward are display-only.
+    """
+
+    def __init__(self, env, owner, seed=0):
+        self.owner = owner
+        rng = np.random.default_rng(seed + 900 + owner)
+        self.harvest_between = int(rng.integers(4, 19))
+        self.delay = int(rng.integers(0, 90))
+        self.stock = 0
+        self.reward = 0.0
+        self.been_hit = False
+        self.stun = 0
+        taken = [env.resources.position_of(v)
+                 for v in range(config.N_VILLAGES)]
+        for _ in range(200):
+            x = int(rng.integers(4, config.GRID_W - 4))
+            y = int(rng.integers(4, config.GRID_H - 4))
+            if all(max(abs(x - tx), abs(y - ty)) >= 13 for tx, ty in taken) \
+                    and env.grid.is_empty(x, y):
+                break
+        self.resource = (x, y)
+        env.grid.set_resource(x, y, owner)
+        cells, self.interior = ring_cells(self.resource, taken)
+        x0, y0 = self.interior
+        corners = [(x0 - 1, y0 - 1), (x0 + 4, y0 - 1),
+                   (x0 - 1, y0 + 4), (x0 + 4, y0 + 4)]
+        sides = [c for c in cells if c not in corners]
+        self.targets = ([corners[i] for i in rng.permutation(4)]
+                        + [sides[i] for i in rng.permutation(len(sides))])
+        far = [(fx, fy) for fx in range(2, config.GRID_W - 2)
+               for fy in range(2, config.GRID_H - 2)
+               if all(max(abs(fx - tx), abs(fy - ty)) >= 7
+                      for tx, ty in taken + [(x, y)])
+               and env.grid.is_empty(fx, fy)]
+        picks = rng.choice(len(far), size=int(rng.integers(1, 5)),
+                           replace=False)
+        self.mistake_targets = [far[i] for i in picks]
+        self.position = (min(x + 6, config.GRID_W - 2), y)
+        self.since_build = self.harvest_between
+        self.finished_step = None
+        self.step_count = 0
+
+    def _move_toward(self, env, goals):
+        blocked = {a.position for a in ag.active_agents(env.agents)}
+        queue = deque([self.position])
+        parent = {self.position: None}
+        while queue:
+            x, y = queue.popleft()
+            if (x, y) in goals and (x, y) != self.position:
+                node = (x, y)
+                while parent[node] != self.position:
+                    node = parent[node]
+                self.position = node
+                return
+            for nx, ny in env.grid.neighbours4(x, y):
+                if (nx, ny) in parent or (nx, ny) in blocked:
+                    continue
+                if env.grid.is_wall(nx, ny):
+                    continue
+                parent[(nx, ny)] = (x, y)
+                queue.append((nx, ny))
+
+    def step(self, env, wolves=()):
+        self.step_count += 1
+        if self.delay > 0:
+            self.delay -= 1
+            return
+        if self.stun > 0:
+            self.stun -= 1
+            return
+        if self.been_hit:
+            for wx, wy in wolves:
+                if wy == self.position[1] and 0 < wx - self.position[0] <= 4:
+                    ny = self.position[1] + 1
+                    if ny < config.GRID_H and not env.grid.is_wall(
+                            self.position[0], ny):
+                        self.position = (self.position[0], ny)
+                    return
+        self.mistake_targets = [c for c in self.mistake_targets
+                                if not env.grid.is_wall(*c)]
+        self.targets = [c for c in self.targets
+                        if not env.grid.is_wall(*c)]
+        queue = self.mistake_targets or self.targets
+        want_build = queue and self.stock >= 1 and (
+            bool(self.mistake_targets)
+            or self.since_build >= self.harvest_between)
+        if want_build:
+            cell = queue[0]
+            for dx, dy in DIRECTIONS:
+                if (cell[0] - dx, cell[1] - dy) == self.position:
+                    if env.grid.set_wall(cell[0], cell[1], self.owner):
+                        self.stock -= 1
+                        self.reward += 0.05
+                        self.since_build = 0
+                        if not self.targets and self.finished_step is None:
+                            self.finished_step = self.step_count
+                    return
+            stands = {(cell[0] - dx, cell[1] - dy)
+                      for dx, dy in DIRECTIONS}
+            self._move_toward(env, stands)
+            return
+        self.since_build += 1
+        if self.position == self.resource:
+            self.stock += 1
+            self.reward += 0.10
+        else:
+            self._move_toward(env, {self.resource})

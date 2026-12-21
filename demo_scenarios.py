@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import random
 import subprocess
 import sys
 
@@ -49,19 +50,27 @@ def main() -> int:
                         help="list the five scenarios and exit")
     parser.add_argument("--scenario", type=int, choices=range(1, 6),
                         help="run this scenario (1-5)")
+    parser.add_argument("--random-order", action="store_true",
+                        help="shuffle scenario/seed order")
     parser.add_argument("--dry-run", action="store_true",
                         help="print the command instead of running it")
     args = parser.parse_args()
 
+    order = list(range(1, 6))
+    if args.random_order:
+        random.shuffle(order)
     if args.list or args.scenario is None:
-        for i, (seed, note) in enumerate(SCENARIOS, start=1):
+        for i in order:
+            seed, note = SCENARIOS[i - 1]
             print(f"Scenario {i} (seed {seed}): {note}")
             print("  " + " ".join(scenario_command(i)))
         return 0
 
-    command = scenario_command(args.scenario)
-    seed, note = SCENARIOS[args.scenario - 1]
-    print(f"Scenario {args.scenario} (seed {seed}): {note}")
+    chosen = order[args.scenario - 1] if args.random_order \
+        else args.scenario
+    command = scenario_command(chosen)
+    seed, note = SCENARIOS[chosen - 1]
+    print(f"Scenario {chosen} (seed {seed}): {note}")
     print("Cooperation demo: observer sees the map but cannot act; "
           "worker acts but cannot see the full map; messages connect them.")
     if args.dry_run:
