@@ -44,8 +44,9 @@ REWARD_REFS = {"random": -5.0, "scripted": 3.90}   # from README baselines
 RECORD_FPS = 12
 OUT_DIR = Path(".")
 
-VILLAGE_NAMES = ["Village A", "Village B"]
-VILLAGE_COLORS = [(255, 166, 43), (160, 108, 240)]       # amber, violet
+VILLAGE_NAMES = ["Village A", "Village B", "Village C", "Village D"]
+VILLAGE_COLORS = [(255, 166, 43), (160, 108, 240),
+                  (70, 190, 120), (240, 170, 60)]  # amber violet green gold
 
 BG = (17, 19, 25)
 CARD = (30, 33, 42)
@@ -555,7 +556,8 @@ class EmergentBackend(Backend):
         wolves = [tuple(w.position) for w in getattr(env, "wolves", [])]
         if getattr(self, "_wolf_pack", None):
             wolves = self._wolf_pack.positions()
-        extra = [(a.position, a.resource, a.owner)
+        extra = [(a.position, a.resource, a.owner, a.stock,
+                  len(env.grid.walls_of(a.owner)), a.reward)
                  for a in getattr(self, "_extra_agents", [])]
         return Snapshot(env.step_count, self.ep_len, villages, wolves,
                         extra_agents=extra, events=events)
@@ -955,7 +957,7 @@ class App:
         self.finished = False
         self.acc = 0.0
         self.frac = 1.0
-        self.hist = [[0.0], [0.0]]
+        self.hist = [[0.0] for _ in range(4)]
         self.trails = [deque(maxlen=14), deque(maxlen=14)]
         self.bubbles = [None, None]          # (tokens, seconds_left)
         self.pulse = [1.0, 1.0]
@@ -980,6 +982,9 @@ class App:
                 if len(prev.villages[v].enclosed or ()) < 4 <= len(vs.enclosed):
                     self.toast(f"{VILLAGE_NAMES[v]} claimed territory: {len(vs.enclosed)} tiles")
                 self.hist[v].append(vs.reward_total)
+        for entry in getattr(snap, "extra_agents", []):
+            if not first and len(entry) > 5:
+                self.hist[entry[2]].append(entry[5])
             self.trails[v].append(vs.pos)
             if vs.sent_now and vs.message:
                 self.bubbles[v] = (list(vs.message), BUBBLE_SECS)
@@ -1204,25 +1209,19 @@ class App:
                     pygame.draw.rect(m, pc, (cx - vs.carry_max * 2.5 + k * 5, cy + ts * .55, 4, 4))
                     pygame.draw.rect(m, (20, 20, 20), (cx - vs.carry_max * 2.5 + k * 5, cy + ts * .55, 4, 4), 1)
 
-        for pos, resource, owner in getattr(snap, "extra_agents", []):
-            col = [(70, 190, 120), (240, 170, 60)][owner - 2]
+        for entry in getattr(snap, "extra_agents", []):
+            pos, resource, owner = entry[:3]
+            col = VILLAGE_COLORS[owner]
             rx, ry = resource
-            pygame.draw.circle(m, col, self.px(resource), ts * .30)
-            pygame.draw.circle(m, (255, 255, 255), self.px(resource),
-                               ts * .30, 2)
+            m.blit(self.tree_sprites[owner], (rx * ts, ry * ts))
             cx, cy = self.px(pos)
             m.blit(self.shadow, (cx - ts / 2, cy - ts / 2))
             draw_person(m, cx, cy, ts * 1.3, col, walk=self.t * 9 + owner)
-        # extra villagers' walls (owners 2/3 on the shared grid)
         env = getattr(self.be, "env", None)
         if env is not None and getattr(snap, "extra_agents", []):
             for owner in (2, 3):
-                col = [(70, 190, 120), (240, 170, 60)][owner - 2]
                 for (x, y) in env.grid.walls_of(owner):
-                    pygame.draw.rect(m, shade(col, .75),
-                                     (x * ts + 1, y * ts + 1, ts - 2, ts - 2))
-                    pygame.draw.rect(m, col,
-                                     (x * ts + 1, y * ts + 1, ts - 2, ts - 2), 1)
+                    m.blit(self.wall_sprites[owner], (x * ts, y * ts))
 
         r = self.be.patch_radius                                      # worker's 5x5 patch
         if self.dim > .01:
@@ -1351,11 +1350,15 @@ class App:
             self.chip(cx, y + 64, "wolves on", (130, 40, 44))
         y += hh + 8
 
-        # village cards
-        ch = 160
+        # village cards (all 4 agents when demo extras are present)
+        extras = getattr(snap, "extra_agents", [])
+        ch = 138 if extras else 160
         for v in range(2):
             self.draw_village_card(v, x, y, w, ch)
             y += ch + 8
+        for entry in extras:
+            self.draw_extra_card(entry, x, y, w, 86)
+            y += 86 + 8
 
         # reward curve
         foot = 46
@@ -1434,6 +1437,28 @@ class App:
             self.txt("translator:", self.f_small, TXT_DIM, (sub.x + 4, sub.y + 4))
             self.txt("unknown", self.f_ital, (112, 118, 136), (sub.x + 78, sub.y + 1))
 
+    def draw_extra_card(self, entry, x, y, w, h):
+        pos, resource, owner, stock, walls, reward = entry[:6]
+        col = VILLAGE_COLORS[owner]
+        self.card(x, y, w, h)
+        pygame.draw.rect(self.screen, col, (x, y + 12, 5, h - 24),
+                         border_radius=3)
+        pygame.draw.circle(self.screen, col, (x + 24, y + 20), 7)
+        self.txt(VILLAGE_NAMES[owner], self.f_medb, TXT, (x + 38, y + 10))
+        self.txt(f"reward {reward:+.2f}", self.f_medb,
+                 GOOD if reward >= 0 else (255, 140, 130),
+                 (x + w - 16, y + 10), "topright")
+        bw, gap = (w - 32 - 2 * 8) // 3, 8
+        for i, (lab, val) in enumerate((("STOCK", f"{stock:.1f}"),
+                                        ("WALLS", f"{walls}"),
+                                        ("LEARNING", "demo"))):
+            bx = x + 16 + i * (bw + gap)
+            rrect(self.screen, (bx, y + 34, bw, 40), (24, 26, 34), 8)
+            self.txt(lab, self.f_small, TXT_DIM, (bx + 10, y + 39))
+            self.txt(val, self.f_big, TXT, (bx + 10, y + 48))
+        draw_person(self.screen, x + w - 30, y + 62, 30, col,
+                    walk=self.t * 9 + owner)
+
     def draw_curve(self, x, y, w, h):
         s = self.screen
         self.card(x, y, w, h)
@@ -1461,7 +1486,10 @@ class App:
             dashed_line(s, (150, 156, 176), (pr.x, Y(val)), (pr.right, Y(val)))
             if pr.h >= 100:
                 self.txt(f"{name} {val:+.1f}", self.f_small, (150, 156, 176), (pr.right - 4, Y(val) - 14), "topright")
-        for v in range(2):
+        n_lines = 4 if getattr(self.snap, "extra_agents", []) else 2
+        for v in range(n_lines):
+            if not self.hist[v]:
+                continue
             pts = [(pr.x + i / L * pr.w, Y(val)) for i, val in enumerate(self.hist[v])]
             if len(pts) > 1:
                 pygame.draw.lines(s, VILLAGE_COLORS[v], False, pts, 2)
@@ -1471,7 +1499,7 @@ class App:
         self.txt("0", self.f_small, TXT_DIM, (pr.x, pr.bottom + 5), "topleft")
         self.txt(f"step {L}", self.f_small, TXT_DIM, (pr.right, pr.bottom + 5), "topright")
         lx = x + w - 16
-        for v in (1, 0):
+        for v in range(n_lines - 1, -1, -1):
             val = self.hist[v][-1]
             r = self.txt(f"{VILLAGE_NAMES[v][-1]} {val:+.2f}", self.f_smallb, VILLAGE_COLORS[v], (lx, y + 10), "topright")
             lx = r.left - 14

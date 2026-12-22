@@ -259,6 +259,10 @@ class ExtraDemoAgent:
         self.stun = 0
         taken = [env.resources.position_of(v)
                  for v in range(config.N_VILLAGES)]
+        taken += [(x, y) for y in range(config.GRID_H)
+                  for x in range(config.GRID_W)
+                  if env.grid.is_resource(x, y)
+                  and env.grid.resource_owner_at(x, y) >= 2]
         for _ in range(200):
             x = int(rng.integers(4, config.GRID_W - 4))
             y = int(rng.integers(4, config.GRID_H - 4))
