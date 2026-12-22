@@ -238,6 +238,7 @@ class VillageSnap:
     message: list = field(default_factory=list)   # latest observer->worker tokens
     sent_now: bool = False           # True on the step a NEW message was sent
     reward_total: float = 0.0        # cumulative shared reward this episode
+    observer_pos: tuple = (0, 0)
     follows: float = 0.0             # % recent moves toward resource
     carrying: Optional[int] = None   # optional: wood the worker holds
     carry_max: Optional[int] = None
@@ -567,7 +568,10 @@ class EmergentBackend(Backend):
                 sent_now=self._sent,
                 reward_total=self._reward[v],
                 follows=(100 * sum(self._follows[v]) / len(self._follows[v])
-                         if self._follows[v] else 0.0)))
+                         if self._follows[v] else 0.0),
+                observer_pos=next(
+                    a.position for a in env.agents
+                    if a.role == "observer" and a.village == v)))
         wolves = [tuple(w.position) for w in getattr(env, "wolves", [])]
         if getattr(self, "_wolf_pack", None):
             wolves = self._wolf_pack.positions()
@@ -1232,6 +1236,49 @@ class App:
                     pc = (205, 150, 80) if k < vs.carrying else (60, 60, 60)
                     pygame.draw.rect(m, pc, (cx - vs.carry_max * 2.5 + k * 5, cy + ts * .55, 4, 4))
                     pygame.draw.rect(m, (20, 20, 20), (cx - vs.carry_max * 2.5 + k * 5, cy + ts * .55, 4, 4), 1)
+
+        # observer eyes linked to workers, symbol pill at link centre
+        links = []
+        for v, vs in enumerate(snap.villages):
+            links.append((v, vs.observer_pos, wpos[v], vs.message))
+        for entry in getattr(snap, "extra_agents", []):
+            pos, resource, owner = entry[:3]
+            obs_pos = (max(0, resource[0] - 2), max(0, resource[1] - 2))
+            dx, dy = resource[0] - pos[0], resource[1] - pos[1]
+            tok = (3 if dx > 0 else 2) if abs(dx) >= abs(dy) and dx \
+                else (1 if dy > 0 else 0)
+            links.append((owner, obs_pos, pos, [tok, owner]))
+        for v, obs_pos, worker_pos, msg in links:
+            col = VILLAGE_COLORS[v]
+            ox, oy = self.px(obs_pos)
+            wx, wy = self.px(worker_pos)
+            # dashed link
+            steps = max(2, int(((wx-ox)**2 + (wy-oy)**2) ** .5 // 10))
+            for i in range(steps):
+                if i % 2 == 0:
+                    x1 = lerp(ox, wx, i / steps); y1 = lerp(oy, wy, i / steps)
+                    x2 = lerp(ox, wx, (i + 1) / steps)
+                    y2 = lerp(oy, wy, (i + 1) / steps)
+                    pygame.draw.line(m, col, (x1, y1), (x2, y2), 2)
+            # travelling pulse observer -> worker
+            k = (self.t * .7 + v * .25) % 1.0
+            pygame.draw.circle(m, (255, 255, 255),
+                               (lerp(ox, wx, k), lerp(oy, wy, k)), 3)
+            # blinking eye
+            phase = (self.t + v * 1.3) % 3.2
+            openness = .08 if phase < .16 else 1.0
+            pygame.draw.circle(m, shade(col, .45), (ox, oy), ts * .52)
+            pygame.draw.circle(m, col, (ox, oy), ts * .52, 2)
+            draw_eye(m, ox, oy, ts * .42, col, openness,
+                     glow=.5 if openness > .5 else 0.0)
+            # symbol pill at centre of the link
+            mx, my = (ox + wx) / 2, (oy + wy) / 2
+            n = max(1, len(msg or []))
+            pill = pygame.Rect(0, 0, n * 24 + 16, 30)
+            pill.center = (mx, my)
+            rrect(m, pill, (20, 22, 29), 15, col, 2)
+            for i, tk in enumerate(msg or [0]):
+                draw_symbol(m, tk, pill.x + 20 + i * 24, pill.centery, 8)
 
         for entry in getattr(snap, "extra_agents", []):
             pos, resource, owner = entry[:3]
