@@ -45,8 +45,7 @@ RECORD_FPS = 12
 OUT_DIR = Path(".")
 
 VILLAGE_NAMES = ["Village A", "Village B", "Village C", "Village D"]
-VILLAGE_COLORS = [(255, 166, 43), (160, 108, 240),
-                  (70, 190, 120), (240, 170, 60)]  # amber violet green gold
+VILLAGE_COLORS = [(255, 150, 40), (170, 100, 245), (60, 200, 110), (50, 160, 255)]
 
 BG = (17, 19, 25)
 CARD = (30, 33, 42)
@@ -239,6 +238,7 @@ class VillageSnap:
     message: list = field(default_factory=list)   # latest observer->worker tokens
     sent_now: bool = False           # True on the step a NEW message was sent
     reward_total: float = 0.0        # cumulative shared reward this episode
+    follows: float = 0.0             # % recent moves toward resource
     carrying: Optional[int] = None   # optional: wood the worker holds
     carry_max: Optional[int] = None
 
@@ -304,6 +304,7 @@ class EmergentBackend(Backend):
         self._planners = None
         self._wolf_pack = None
         self._extra_agents = []
+        self._follows = {v: [] for v in range(4)}
         self._paths = {}
         if os.path.isdir(ckpt_dir):
             for root, _dirs, files in os.walk(ckpt_dir):
@@ -434,6 +435,8 @@ class EmergentBackend(Backend):
         from evaluate import _pick, _worker_pos
         from villages.training.analysis import relative_label
         env, obs = self.env, self.obs
+        from evaluate import _worker_pos as _wp0
+        self._pre_pos = [_wp0(env, v) for v in range(2)]
         actions = {}
         self._sent = (self.oracle_codebook_seed is not None
                       or env.step_count % config.MESSAGE_INTERVAL == 0)
@@ -489,6 +492,16 @@ class EmergentBackend(Backend):
                 actions[f"v{v}_worker"] = self._planners[v].action(
                     env, wolves)
         self.obs, rewards, done, info = env.step(actions)
+        # follows%: did the worker move toward its resource this step?
+        for v in range(2):
+            from evaluate import _worker_pos as _wp
+            before = self._pre_pos[v] if hasattr(self, "_pre_pos") else None
+            after = _wp(env, v)
+            res = env.resources.position_of(v)
+            if before is not None and before != after:
+                d0 = max(abs(before[0]-res[0]), abs(before[1]-res[1]))
+                d1 = max(abs(after[0]-res[0]), abs(after[1]-res[1]))
+                self._follows[v] = (self._follows[v] + [d1 < d0])[-60:]
         events = []
         if self.demo_walls and self._wolf_pack:
             for agent in self._extra_agents:
@@ -552,7 +565,9 @@ class EmergentBackend(Backend):
                 enclosed=set(env._enclosed[v]),
                 message=[int(t) for t in env.channels[v].last_message],
                 sent_now=self._sent,
-                reward_total=self._reward[v]))
+                reward_total=self._reward[v],
+                follows=(100 * sum(self._follows[v]) / len(self._follows[v])
+                         if self._follows[v] else 0.0)))
         wolves = [tuple(w.position) for w in getattr(env, "wolves", [])]
         if getattr(self, "_wolf_pack", None):
             wolves = self._wolf_pack.positions()
@@ -880,6 +895,7 @@ class App:
         self.speed_i = min(len(SPEEDS) - 1, max(0, args.speed))
         self.greedy = not args.sampled
         self.view = "observer"
+        self.tab = False
         self.dim = 0.0
         self.show_help = False
         self.show_table = False
@@ -1035,6 +1051,9 @@ class App:
 
     # ---- input --------------------------------------------------------------- #
     def on_key(self, k):
+        if k == pygame.K_TAB:
+            self.tab = not getattr(self, "tab", False)
+            return
         if k == pygame.K_ESCAPE:
             if self.show_help or self.show_table:
                 self.show_help = self.show_table = False
@@ -1123,6 +1142,9 @@ class App:
         m = pygame.Surface((self.map_w, self.map_h))
         m.blit(self.bg, (0, 0))
         snap = self.snap
+        mid = self.map_w // 2
+        pygame.draw.line(m, (20, 30, 24), (mid, 0), (mid, self.map_h), 3)
+        pygame.draw.line(m, (20, 30, 24), (0, mid), (self.map_w, mid), 3)
 
         for v, vs in enumerate(snap.villages):                       # territory tint
             if vs.enclosed:
@@ -1203,6 +1225,8 @@ class App:
             cy += math.sin(self.t * 5 + v * 2) * 1.0
             m.blit(self.shadow, (cx - ts / 2, cy - ts / 2))
             draw_person(m, cx, cy, ts * 1.3, VILLAGE_COLORS[v], walk=self.t * 9 + v * 2)
+            self.txt(self._order_label(v), self.f_smallb, TXT,
+                     (cx, cy - ts), "midbottom")
             if vs.carrying is not None and vs.carry_max:                # inventory pips
                 for k in range(vs.carry_max):
                     pc = (205, 150, 80) if k < vs.carrying else (60, 60, 60)
@@ -1350,22 +1374,18 @@ class App:
             self.chip(cx, y + 64, "wolves on", (130, 40, 44))
         y += hh + 8
 
-        # village cards (all 4 agents when demo extras are present)
+        # view4-style: 4 equal village cards, stats + mini graph each
         extras = getattr(snap, "extra_agents", [])
-        ch = 138 if extras else 160
-        for v in range(2):
-            self.draw_village_card(v, x, y, w, ch)
-            y += ch + 8
-        for entry in extras:
-            self.draw_extra_card(entry, x, y, w, 86)
-            y += 86 + 8
-
-        # reward curve
         foot = 46
-        curve_h = min(270, self.H - MARGIN - y - foot - 8)
-        if curve_h > 90:
-            self.draw_curve(x, y, w, curve_h)
-            y += curve_h + 8
+        avail = self.H - MARGIN - y - foot - 8
+        n_cards = 4 if extras else 2
+        ch = (avail - (n_cards - 1) * 6) // n_cards
+        for v in range(2):
+            self.draw_village_card4(v, x, y, w, ch)
+            y += ch + 6
+        for entry in extras:
+            self.draw_extra_card4(entry, x, y, w, ch)
+            y += ch + 6
         self.txt("Space pause   Up/Down speed   N new   C ckpt   O/W view   H help",
                  self.f_small, TXT_DIM, (x + 4, self.H - MARGIN - 36))
         self.txt("G greedy/sampled   L tokens   S screenshot   V record   Esc quit",
@@ -1459,6 +1479,53 @@ class App:
         draw_person(self.screen, x + w - 30, y + 62, 30, col,
                     walk=self.t * 9 + owner)
 
+    def draw_village_card4(self, v, x, y, w, h):
+        col = VILLAGE_COLORS[v]
+        vs = self.snap.villages[v]
+        self.card(x, y, w, h)
+        pygame.draw.rect(self.screen, col, (x, y + 10, 5, h - 20),
+                         border_radius=3)
+        self.txt(VILLAGE_NAMES[v], self.f_medb, col, (x + 14, y + 6))
+        order = self._order_label(v)
+        self.txt(f"observer says: {order}", self.f_small, TXT,
+                 (x + w - 14, y + 9), "topright")
+        stats = [("REWARD", f"{vs.reward_total:+.1f}"),
+                 ("STOCK", f"{vs.stock:.0f}"),
+                 ("WALLS", f"{len(vs.walls)}/20"),
+                 ("FOLLOWS", f"{vs.follows:.0f}%")]
+        for i, (lab, val) in enumerate(stats):
+            bx = x + 14 + i * ((w - 28) // 4)
+            self.txt(lab, self.f_small, TXT_DIM, (bx, y + 29))
+            self.txt(val, self.f_medb, TXT, (bx, y + 43))
+        self._mini_graph(v, (x + 14, y + 65, w - 28, max(20, h - 73)))
+
+    def draw_extra_card4(self, entry, x, y, w, h):
+        pos, resource, owner, stock, walls, reward = entry[:6]
+        col = VILLAGE_COLORS[owner]
+        self.card(x, y, w, h)
+        pygame.draw.rect(self.screen, col, (x, y + 10, 5, h - 20),
+                         border_radius=3)
+        self.txt(VILLAGE_NAMES[owner], self.f_medb, col, (x + 14, y + 6))
+        self.txt("observer says: BUILD", self.f_small, TXT,
+                 (x + w - 14, y + 9), "topright")
+        stats = [("REWARD", f"{reward:+.1f}"), ("STOCK", f"{stock:.0f}"),
+                 ("WALLS", f"{walls}/20"), ("FOLLOWS", "--")]
+        for i, (lab, val) in enumerate(stats):
+            bx = x + 14 + i * ((w - 28) // 4)
+            self.txt(lab, self.f_small, TXT_DIM, (bx, y + 29))
+            self.txt(val, self.f_medb, TXT, (bx, y + 43))
+        self._mini_graph(owner, (x + 14, y + 65, w - 28, max(20, h - 73)))
+
+    def _order_label(self, v):
+        vs = self.snap.villages[v]
+        dx = vs.resource[0] - vs.pos[0]
+        dy = vs.resource[1] - vs.pos[1]
+        if dx == 0 and dy == 0:
+            return "HARVEST"
+        if abs(dx) >= abs(dy) and dx:
+            return "RIGHT" if dx > 0 else "LEFT"
+        return "DOWN" if dy > 0 else "UP"
+
     def draw_curve(self, x, y, w, h):
         s = self.screen
         self.card(x, y, w, h)
@@ -1503,6 +1570,38 @@ class App:
             val = self.hist[v][-1]
             r = self.txt(f"{VILLAGE_NAMES[v][-1]} {val:+.2f}", self.f_smallb, VILLAGE_COLORS[v], (lx, y + 10), "topright")
             lx = r.left - 14
+
+    def _mini_graph(self, v, rect, labels=False):
+        r = pygame.Rect(rect)
+        rrect(self.screen, r, (20, 22, 29), 6)
+        for pct in (25, 50, 75, 100):
+            yy = r.bottom - 3 - pct / 100 * (r.h - 6)
+            pygame.draw.line(self.screen, (48, 52, 68), (r.x, yy),
+                             (r.right, yy))
+            if labels:
+                self.txt(f"{pct}%", self.f_small, TXT_DIM, (r.x + 4, yy + 1))
+        data = self.hist[v][::max(1, len(self.hist[v]) // max(1, r.w))] \
+            if self.hist[v] else [0.0]
+        lo = min([-6.0] + data); hi = max([4.5] + data)
+        pts = [(r.x + i / max(1, len(data) - 1) * (r.w - 4),
+                r.bottom - 3 - (val - lo) / (hi - lo) * (r.h - 6))
+               for i, val in enumerate(data)]
+        if len(pts) > 1:
+            pygame.draw.lines(self.screen, VILLAGE_COLORS[v], False, pts, 2)
+
+    def draw_learning_tab(self):
+        cw, ch = (self.W - 48) // 2, (self.H - 90) // 2
+        self.txt("LEARNING: episode reward per village. TAB to go back",
+                 self.f_medb, TXT, (16, 14))
+        for v in range(4):
+            x = 16 + (v % 2) * (cw + 16)
+            y = 48 + (v // 2) * (ch + 16)
+            self.card(x, y, cw, ch)
+            val = self.hist[v][-1] if self.hist[v] else 0.0
+            self.txt(f"{VILLAGE_NAMES[v]}   reward {val:+.2f}",
+                     self.f_medb, VILLAGE_COLORS[v], (x + 14, y + 10))
+            self._mini_graph(v, (x + 14, y + 38, cw - 28, ch - 52),
+                             labels=True)
 
     # ---- overlays ------------------------------------------------------------ #
     def draw_overlays(self):
@@ -1589,8 +1688,11 @@ class App:
     # ---- main loop ----------------------------------------------------------- #
     def draw(self):
         self.screen.fill(BG)
-        self.draw_map()
-        self.draw_panel()
+        if getattr(self, "tab", False):
+            self.draw_learning_tab()
+        else:
+            self.draw_map()
+            self.draw_panel()
         if self.rec is not None:
             self.rec.push(self.screen, self.t)        # captured before overlays
         self.draw_overlays()
