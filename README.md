@@ -12,6 +12,8 @@ Design rules are in `docs/DESIGN.md`; every tunable number lives in
 `config.py` (vocab size 8, message length 2, a message every 5 steps by
 default).
 
+![Emergent Village random-episode run (random baseline, not trained agent)](docs/screenshot.svg)
+
 ## Stack
 
 Python, PyTorch (observer/worker policies, PPO), NumPy, pygame (viewer).
